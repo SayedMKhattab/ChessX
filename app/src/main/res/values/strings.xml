@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChessX</string>
+    <string name="notification_channel_name">مساعد ChessX العائم</string>
+    <string name="notification_channel_desc">يعرض نافذة الشطرنج العائمة للتدريب والتحليل اليدوي</string>
+    <string name="notification_title">ChessX نشط للتدريب والتحليل</string>
+    <string name="notification_text">اضغط على الأيقونة العائمة لفتح رقعة التدريب</string>
+    <string name="action_toggle_board">إظهار / تصغير</string>
+    <string name="action_stop_service">إيقاف المساعد</string>
+</resources>

@@ -1,0 +1,792 @@
+package com.chessx.app.overlay
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import com.chessx.app.ChessXApplication
+import com.chessx.app.MainActivity
+import com.chessx.app.R
+import com.chessx.app.chess.Move
+import com.chessx.app.chess.PieceColor
+import com.chessx.app.chess.PieceType
+import com.chessx.app.data.ChessUiState
+import com.chessx.app.data.ChessXController
+import com.chessx.app.engine.EngineStatus
+import com.chessx.app.ui.board.ChessBoardView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+class FloatingAssistantService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var controller: ChessXController
+
+    private var bubbleView: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+
+    private var boardWindowView: View? = null
+    private var boardWindowParams: WindowManager.LayoutParams? = null
+
+    private var chessBoardView: ChessBoardView? = null
+    private var turnBadgeText: TextView? = null
+    private var evalBadgeText: TextView? = null
+    private var bestMoveHeaderText: TextView? = null
+    private var coachBestMoveText: TextView? = null
+    private var coachWhyText: TextView? = null
+    private var coachThreatText: TextView? = null
+    private var coachReplyText: TextView? = null
+    private var coachPlanText: TextView? = null
+    private var statusBannerText: TextView? = null
+    private var colorSwitchButton: TextView? = null
+    private var undoButton: TextView? = null
+    private var promotionBar: LinearLayout? = null
+
+    private var currentWindowScaleIndex = 1 // 0 = Compact, 1 = Standard, 2 = Large
+    private var customBoardSizePx: Int? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        controller = (application as ChessXApplication).controller
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopAssistantAndClose()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_WINDOW -> {
+                ensureForegroundStarted()
+                if (boardWindowView == null) showBoardWindow() else minimizeToBubble()
+                return START_STICKY
+            }
+            ACTION_EXPAND_WINDOW -> {
+                ensureForegroundStarted()
+                showBoardWindow()
+                return START_STICKY
+            }
+            else -> {
+                ensureForegroundStarted()
+                if (bubbleView == null && boardWindowView == null) {
+                    showBubble()
+                }
+                observeState()
+                return START_STICKY
+            }
+        }
+    }
+
+    private fun ensureForegroundStarted() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun observeState() {
+        scope.launch {
+            controller.uiState.collect { state ->
+                renderUiState(state)
+            }
+        }
+    }
+
+    private fun overlayLayoutType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showBubble() {
+        removeBoardWindowOnly()
+        if (bubbleView != null) return
+
+        val sizePx = dp(58)
+        val container = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#0B111E"))
+                setStroke(dp(2), Color.parseColor("#E2B94B"))
+            }
+            elevation = dp(8).toFloat()
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.chessx_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.BLACK)
+            }
+        }
+        container.addView(
+            logo,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            overlayLayoutType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(16)
+            y = dp(180)
+        }
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+
+        container.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        moved = true
+                    }
+                    params.x = startX + dx
+                    params.y = startY + dy
+                    runCatching { windowManager.updateViewLayout(container, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        showBoardWindow()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        bubbleView = container
+        bubbleParams = params
+        windowManager.addView(container, params)
+        controller.setFloatingState(running = true, expanded = false)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showBoardWindow() {
+        removeBubbleOnly()
+        if (boardWindowView != null) {
+            renderUiState(controller.uiState.value)
+            return
+        }
+
+        val dm = resources.displayMetrics
+        val defaultWidth = customBoardSizePx ?: when (currentWindowScaleIndex) {
+            0 -> (dm.widthPixels * 0.78f).toInt()
+            2 -> (dm.widthPixels * 0.96f).toInt()
+            else -> (dm.widthPixels * 0.88f).toInt()
+        }.coerceIn(dp(260), dm.widthPixels - dp(16))
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#0A101D"))
+                setStroke(dp(1), Color.parseColor("#2A3950"))
+            }
+            elevation = dp(12).toFloat()
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+
+        val params = WindowManager.LayoutParams(
+            defaultWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayLayoutType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (dm.widthPixels - defaultWidth) / 2
+            y = dp(48)
+        }
+
+        // 1. Header bar (draggable)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+        }
+
+        val miniLogo = ImageView(this).apply {
+            setImageResource(R.drawable.chessx_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        header.addView(miniLogo, LinearLayout.LayoutParams(dp(24), dp(24)))
+
+        val titleView = TextView(this).apply {
+            text = "ChessX · مدرب يدوي"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(6), 0, dp(6), 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val resizeBtn = makeHeaderActionButton("حجم", "#1E293B", "#E2E8F0") {
+            currentWindowScaleIndex = (currentWindowScaleIndex + 1) % 3
+            customBoardSizePx = null
+            val nextWidth = when (currentWindowScaleIndex) {
+                0 -> (dm.widthPixels * 0.78f).toInt()
+                2 -> (dm.widthPixels * 0.96f).toInt()
+                else -> (dm.widthPixels * 0.88f).toInt()
+            }.coerceIn(dp(260), dm.widthPixels - dp(16))
+            params.width = nextWidth
+            updateBoardDimension(nextWidth - dp(20))
+            runCatching { windowManager.updateViewLayout(root, params) }
+        }
+        header.addView(resizeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+            marginEnd = dp(4)
+        })
+
+        val minBtn = makeHeaderActionButton("تصغير", "#1E293B", "#E2B94B") {
+            minimizeToBubble()
+        }
+        header.addView(minBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+            marginEnd = dp(4)
+        })
+
+        val closeBtn = makeHeaderActionButton("إغلاق", "#3F151D", "#FCA5A5") {
+            stopAssistantAndClose()
+        }
+        header.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)))
+
+        // Dragging on header moves the floating window
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        header.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = (startX + (event.rawX - downRawX).toInt()).coerceIn(0, dm.widthPixels - dp(80))
+                    params.y = (startY + (event.rawY - downRawY).toInt()).coerceIn(0, dm.heightPixels - dp(120))
+                    runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+        root.addView(header)
+
+        // 2. Fair-play compliance & status row
+        val complianceNote = TextView(this).apply {
+            text = "وضع التدريب والتحليل اليدوي — المساعدة التلقائية للمباريات المصنفة المباشرة معطّلة"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 10f
+            setPadding(dp(6), dp(3), dp(6), dp(5))
+        }
+        root.addView(complianceNote)
+
+        // 3. Turn, Color Switch, and Evaluation row
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        val turnText = TextView(this).apply {
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        turnBadgeText = turnText
+        statusRow.addView(turnText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val colorBtn = makeHeaderActionButton("لوني: الأبيض", "#172236", "#E2B94B") {
+            val next = controller.uiState.value.playerColor.opposite()
+            controller.setPlayerColor(next)
+        }
+        colorSwitchButton = colorBtn
+        statusRow.addView(colorBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)).apply {
+            marginEnd = dp(6)
+        })
+
+        val evalText = TextView(this).apply {
+            setTextColor(Color.parseColor("#22C55E"))
+            textSize = 12f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        evalBadgeText = evalText
+        statusRow.addView(evalText)
+        root.addView(statusRow)
+
+        // 4. Interactive ChessBoardView
+        val boardView = ChessBoardView(this).apply {
+            onSquareTapped = { square ->
+                controller.selectSquare(square)
+            }
+        }
+        chessBoardView = boardView
+        val boardPx = (defaultWidth - dp(20)).coerceAtMost((dm.heightPixels * 0.42f).toInt())
+        root.addView(
+            boardView,
+            LinearLayout.LayoutParams(boardPx, boardPx).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        )
+
+        // 5. Pawn Promotion Bar (hidden unless pawn reaches final rank)
+        val promoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#162033"))
+            }
+        }
+        val promoChoices = listOf(
+            "وزير" to PieceType.QUEEN,
+            "قلعة" to PieceType.ROOK,
+            "فيل" to PieceType.BISHOP,
+            "حصان" to PieceType.KNIGHT
+        )
+        for ((label, type) in promoChoices) {
+            val pBtn = makeHeaderActionButton(label, "#24344D", "#E2B94B") {
+                controller.confirmPromotion(type)
+            }
+            promoRow.addView(pBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            })
+        }
+        promotionBar = promoRow
+        root.addView(promoRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+
+        // 6. Control buttons row (Undo, Restart, Deeper Analysis, Paste FEN/PGN)
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val undoBtn = makeHeaderActionButton("تراجع", "#162033", "#E2E8F0") {
+            controller.undoMove()
+        }
+        undoButton = undoBtn
+        actionsRow.addView(undoBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(4) })
+
+        val restartBtn = makeHeaderActionButton("إعادة", "#162033", "#E2E8F0") {
+            controller.restartGame()
+        }
+        actionsRow.addView(restartBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(4) })
+
+        val deepBtn = makeHeaderActionButton("تحليل أعمق", "#173326", "#4ADE80") {
+            controller.requestDeeperAnalysis()
+        }
+        actionsRow.addView(deepBtn, LinearLayout.LayoutParams(0, dp(30), 1.25f).apply { marginEnd = dp(4) })
+
+        val pasteBtn = makeHeaderActionButton("لصق FEN", "#1E293B", "#E2B94B") {
+            pasteFromClipboard()
+        }
+        actionsRow.addView(pasteBtn, LinearLayout.LayoutParams(0, dp(30), 1.1f))
+        root.addView(actionsRow)
+
+        // 7. Coach Feedback & 5-Point Arabic Analysis Scroll Card
+        val statusBanner = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#FBBF24"))
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(4))
+        }
+        statusBannerText = statusBanner
+        root.addView(statusBanner)
+
+        val coachScroll = ScrollView(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#0F182A"))
+                setStroke(dp(1), Color.parseColor("#1E293B"))
+            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val coachContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        bestMoveHeaderText = makeCoachLabel("#E2B94B", 13f, bold = true)
+        coachBestMoveText = makeCoachLabel("#F8FAFC", 11.5f, bold = false)
+        coachWhyText = makeCoachLabel("#CBD5E1", 11.5f, bold = false)
+        coachThreatText = makeCoachLabel("#FCA5A5", 11.5f, bold = false)
+        coachReplyText = makeCoachLabel("#93C5FD", 11.5f, bold = false)
+        coachPlanText = makeCoachLabel("#86EFAC", 11.5f, bold = false)
+
+        coachContent.addView(bestMoveHeaderText)
+        coachContent.addView(coachBestMoveText)
+        coachContent.addView(coachWhyText)
+        coachContent.addView(coachThreatText)
+        coachContent.addView(coachReplyText)
+        coachContent.addView(coachPlanText)
+        coachScroll.addView(coachContent)
+
+        val scrollHeight = (dm.heightPixels * 0.22f).toInt().coerceIn(dp(120), dp(220))
+        root.addView(
+            coachScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, scrollHeight)
+        )
+
+        // 8. Corner resize drag bar at bottom
+        val resizeHandle = TextView(this).apply {
+            text = "اسحب هنا لتغيير حجم النافذة ↘"
+            gravity = Gravity.CENTER
+            textSize = 10f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, dp(4), 0, 0)
+        }
+        var resizeStartRawX = 0f
+        var resizeStartWidth = 0
+        resizeHandle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    resizeStartRawX = event.rawX
+                    resizeStartWidth = params.width
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val delta = (event.rawX - resizeStartRawX).toInt()
+                    val newWidth = (resizeStartWidth + delta).coerceIn(dp(250), dm.widthPixels - dp(12))
+                    customBoardSizePx = newWidth
+                    params.width = newWidth
+                    updateBoardDimension(newWidth - dp(20))
+                    runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+        root.addView(resizeHandle)
+
+        boardWindowView = root
+        boardWindowParams = params
+        windowManager.addView(root, params)
+        controller.setFloatingState(running = true, expanded = true)
+        renderUiState(controller.uiState.value)
+    }
+
+    private fun updateBoardDimension(maxBoardPx: Int) {
+        val dm = resources.displayMetrics
+        val capped = maxBoardPx.coerceAtMost((dm.heightPixels * 0.45f).toInt()).coerceAtLeast(dp(180))
+        val bv = chessBoardView ?: return
+        bv.layoutParams = (bv.layoutParams as LinearLayout.LayoutParams).apply {
+            width = capped
+            height = capped
+        }
+        bv.requestLayout()
+    }
+
+    private fun renderUiState(state: ChessUiState) {
+        val boardView = chessBoardView ?: return
+        val bestMove = if (state.settings.showBestMoveArrow && state.board.sideToMove == state.playerColor) {
+            state.analysis?.let { Move.fromUci(it.bestMoveUci) }
+        } else {
+            null
+        }
+
+        boardView.updateState(
+            board = state.board,
+            playerColor = state.playerColor,
+            selected = state.selectedSquare,
+            legalMoves = state.legalDestinations,
+            lastMove = state.lastMove,
+            bestMoveArrow = bestMove,
+            showCoordinates = state.settings.showCoordinates,
+            isInCheck = state.isInCheck
+        )
+
+        promotionBar?.visibility = if (state.pendingPromotion != null) View.VISIBLE else View.GONE
+        undoButton?.isEnabled = state.canUndo
+        undoButton?.alpha = if (state.canUndo) 1f else 0.45f
+        colorSwitchButton?.text = "لوني: ${state.playerColor.arabicName}"
+
+        turnBadgeText?.text = when {
+            state.gameResult.isTerminal -> state.gameResult.arabicDescription
+            state.board.sideToMove == state.playerColor -> "دورك الآن (${state.playerColor.arabicName})"
+            else -> "دور الخصم (${state.board.sideToMove.arabicName})"
+        }
+
+        val depthLabel = state.analysis?.depth?.let { " · عمق $it" } ?: ""
+        evalBadgeText?.text = state.analysis?.formatEvaluationArabic(state.playerColor)?.plus(depthLabel)
+            ?: when (state.engineStatus) {
+                is EngineStatus.Initializing -> "تجهيز المحرك..."
+                is EngineStatus.Analyzing -> "يحلل..."
+                is EngineStatus.Error -> "خطأ محرك"
+                else -> "—"
+            }
+
+        if (!state.feedbackMessage.isNullOrBlank()) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.text = state.feedbackMessage
+        } else if (state.engineStatus is EngineStatus.Error) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.text = state.engineStatus.arabicMessage
+        } else {
+            statusBannerText?.visibility = View.GONE
+        }
+
+        val advice = state.advice
+        when {
+            state.gameResult.isTerminal -> {
+                bestMoveHeaderText?.text = state.gameResult.arabicDescription
+                coachBestMoveText?.text = "اضغط على (إعادة) لبدء تدريب جديد."
+                coachWhyText?.text = ""
+                coachThreatText?.text = ""
+                coachReplyText?.text = ""
+                coachPlanText?.text = ""
+            }
+            state.board.sideToMove != state.playerColor -> {
+                bestMoveHeaderText?.text = "في انتظار نقلة الخصم"
+                coachBestMoveText?.text = "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). حرّك نقلة الخصم على الرقعة لبدء التحليل."
+                coachWhyText?.text = ""
+                coachThreatText?.text = ""
+                coachReplyText?.text = ""
+                coachPlanText?.text = ""
+            }
+            advice != null -> {
+                bestMoveHeaderText?.text = "1. أفضل نقلة ليك: ${advice.bestMoveSan}"
+                coachBestMoveText?.text = advice.bestMoveText
+                coachWhyText?.text = "2. ليه النقلة دي أفضل؟ ${advice.whyBetterText}"
+                coachThreatText?.text = "3. إيه التهديد اللي بتواجهه؟ ${advice.threatText}"
+                coachReplyText?.text = "4. إيه رد الخصم المتوقع؟ ${advice.expectedReplyText}"
+                coachPlanText?.text = "5. إيه خطتك بعد النقلة؟ ${advice.followUpPlanText}"
+            }
+            state.engineStatus is EngineStatus.Error -> {
+                bestMoveHeaderText?.text = "تعذّر تشغيل Stockfish"
+                coachBestMoveText?.text = state.engineStatus.arabicMessage
+                coachWhyText?.text = ""
+                coachThreatText?.text = ""
+                coachReplyText?.text = ""
+                coachPlanText?.text = ""
+            }
+            else -> {
+                bestMoveHeaderText?.text = "جاري تحليل الموقف عبر Stockfish..."
+                coachBestMoveText?.text = "تظهر التوصية المبدئية فور وصول المحرك لأول عمق قابل للاستخدام."
+                coachWhyText?.text = ""
+                coachThreatText?.text = ""
+                coachReplyText?.text = ""
+                coachPlanText?.text = ""
+            }
+        }
+    }
+
+    private fun pasteFromClipboard() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isBlank()) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.text = "الحافظة فارغة — انسخ FEN أو PGN أولاً"
+            return
+        }
+        controller.importFenOrPgn(text)
+    }
+
+    private fun minimizeToBubble() {
+        removeBoardWindowOnly()
+        showBubble()
+    }
+
+    private fun stopAssistantAndClose() {
+        removeBubbleOnly()
+        removeBoardWindowOnly()
+        controller.setFloatingState(running = false, expanded = false)
+        controller.engine.stopAnalysis()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun removeBubbleOnly() {
+        bubbleView?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        bubbleView = null
+        bubbleParams = null
+    }
+
+    private fun removeBoardWindowOnly() {
+        boardWindowView?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        boardWindowView = null
+        boardWindowParams = null
+        chessBoardView = null
+    }
+
+    private fun makeHeaderActionButton(
+        label: String,
+        bgHex: String,
+        textHex: String,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 11f
+            setTextColor(Color.parseColor(textHex))
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(7).toFloat()
+                setColor(Color.parseColor(bgHex))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeCoachLabel(hex: String, sizeSp: Float, bold: Boolean): TextView {
+        return TextView(this).apply {
+            setTextColor(Color.parseColor(hex))
+            textSize = sizeSp
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(2), 0, dp(3))
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val toggleIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, FloatingAssistantService::class.java).apply { action = ACTION_TOGGLE_WINDOW },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, FloatingAssistantService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_piece_wn)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setOngoing(true)
+            .setContentIntent(openAppIntent)
+            .addAction(0, getString(R.string.action_toggle_board), toggleIntent)
+            .addAction(0, getString(R.string.action_stop_service), stopIntent)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notification_channel_desc)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        removeBubbleOnly()
+        removeBoardWindowOnly()
+        controller.setFloatingState(running = false, expanded = false)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val CHANNEL_ID = "chessx_floating_channel"
+        const val NOTIFICATION_ID = 1001
+        const val ACTION_START = "com.chessx.app.action.START"
+        const val ACTION_STOP = "com.chessx.app.action.STOP"
+        const val ACTION_TOGGLE_WINDOW = "com.chessx.app.action.TOGGLE"
+        const val ACTION_EXPAND_WINDOW = "com.chessx.app.action.EXPAND"
+    }
+}

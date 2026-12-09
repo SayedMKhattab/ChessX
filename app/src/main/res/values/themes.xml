@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ChessX" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:statusBarColor">@color/chessx_bg_dark</item>
+        <item name="android:navigationBarColor">@color/chessx_bg_dark</item>
+        <item name="android:windowBackground">@color/chessx_bg_dark</item>
+        <item name="colorPrimary">@color/chessx_gold</item>
+        <item name="colorSecondary">@color/chessx_emerald</item>
+    </style>
+</resources>

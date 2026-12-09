@@ -1,11 +1,118 @@
-<div align="center">
+# ChessX — المدرب الشخصي العائم للشطرنج على أندرويد
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+تطبيق أندرويد أصلي مكتوب بلغة **Kotlin** و **Jetpack Compose** يعمل كمساعد تدريب وتحليل عائم باللغة العربية (**RTL**)، مدمج مع محرك **Stockfish** الرسمي عبر بروتوكول **UCI**.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## المميزات الرئيسية
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. **نافذة عائمة مستقلة (`WindowManager` + `ForegroundService`)**
+   - أيقونة ChessX العائمة تبقى فوق التطبيقات الأخرى (مثل Chrome وChess.com).
+   - إمكانية السحب والتحريك، التكبير والتصغير، تغيير الحجم (3 مقاسات أو السحب من الزاوية)، التصغير إلى فقاعة، والإغلاق النظيف دون ترك نوافذ عالقة.
+   - إشعار مستمر باللغة العربية يحتوي على أزرار التحكم السريع (إظهار/تصغير، إيقاف المساعد).
 
-</div>
+2. **رقعة شطرنج تفاعلية 8×8 بقواعد كاملة**
+   - التبييت القصير والطويل (`O-O`, `O-O-O`).
+   - الأخذ بالتجاوز (**En Passant**).
+   - ترقية البيدق مع نافذة اختيار القطعة (وزير / قلعة / فيل / حصان).
+   - كشف الكش، وكش ملك، والتعادل (الحصار Stalemate، قاعدة الـ 50 نقلة، عدم كفاية القطع، التكرار الثلاثي).
+   - تراجع عن النقلة (**Undo**)، إعادة الدور (**Restart**)، وسجل النقلات بصيغة **SAN**.
+
+3. **تدوير تلقائي حسب لونك**
+   - عند بدء كل دور جديد، تختار اللعب بـ **الأبيض** أو **الأسود**.
+   - تظهر قطعك المختارة دائماً في **أسفل الرقعة** مع تدوير الإحداثيات (`a-h` و `1-8`) وأسهم التوصية تلقائياً.
+
+4. **محرك Stockfish الحقيقي + المدرب العربي**
+   - يعمل في الخلفية عبر الخيوط (Coroutines + `Dispatchers.IO`) دون تجميد الواجهة.
+   - يعرض التوصية الأولية بسرعة ويحسّنها تدريجياً مع زيادة العمق، مع إمكانية طلب **تحليل أعمق**.
+   - يوصي بنقلات **للونك المختار فقط** ويشرح كل نقلة في 5 نقاط عربية واضحة ومبنية على تحليل حقيقي للوضعية:
+     1. **أفضل نقلة ليك**
+     2. **ليه النقلة دي أفضل؟**
+     3. **إيه التهديد اللي بتواجهه؟**
+     4. **إيه رد الخصم المتوقع؟**
+     5. **إيه خطتك بعد النقلة؟**
+   - يتضمن دليلاً تعليمياً لـ 9 مبادئ أساسية (الوسط، الانتشار، أمان الملك، الشوكة، الربط، الهجوم المكشوف، تهديدات كش ملك، ونهاية الدور).
+
+5. **التوافق مع Chess.com وقواعد اللعب النظيف**
+   - يعمل **ChessX** كتطبيق مستقل تماماً ولا يقرأ شاشة Chrome أو بيانات تطبيق Chess.com.
+   - المساعدة التلقائية أثناء المباريات المصنفة المباشرة **معطّلة**.
+   - يدعم محاكاة الوضعيات يدوياً، ولصق/استيراد صيغ **FEN** و **PGN** ونسخ **FEN** لمراجعة ما بعد المباراة والتدريب.
+
+---
+
+## هيكل المستودع
+
+```text
+ChessX/
+├── app/
+│   ├── src/main/
+│   │   ├── java/com/chessx/app/
+│   │   │   ├── chess/          # محرك قواعد الشطرنج و FEN و PGN و SAN
+│   │   │   ├── engine/         # تكامل Stockfish UCI وتحليل المخرجات
+│   │   │   ├── coach/          # المحلل التكتيكي والمدرب العربي
+│   │   │   ├── data/           # الإعدادات وسجل التحليلات و Controller
+│   │   │   ├── overlay/        # Foreground Service + WindowManager
+│   │   │   └── ui/             # شاشات Compose والرقعة المخصصة ChessBoardView
+│   │   ├── res/                # الأيقونات، قطع الشطرنج المتجهة، الشعار، الألوان
+│   │   └── AndroidManifest.xml
+│   ├── src/test/               # اختبارات الوحدة (JUnit)
+│   └── build.gradle.kts
+├── engine/
+│   ├── build_stockfish_android.sh  # سكربت بناء Stockfish الرسمي عبر Android NDK
+│   └── README.md
+├── .github/workflows/
+│   └── android-build.yml       # سير عمل GitHub Actions لبناء APK تلقائياً
+├── build.gradle.kts
+├── settings.gradle.kts
+├── gradle.properties
+├── gradlew / gradlew.bat
+├── LICENSE
+└── README.md
+```
+
+---
+
+## بناء محرك Stockfish للأندرويد
+
+يقوم سكربت `engine/build_stockfish_android.sh` بتنزيل الشيفرة الرسمية لمحرك **Stockfish 16 (`sf_16`)** مع شبكة **NNUE** الرسمية وترجمتها عبر **Android NDK** إلى الملفات التالية:
+- `app/src/main/jniLibs/arm64-v8a/libstockfish.so`
+- `app/src/main/jniLibs/armeabi-v7a/libstockfish.so`
+- `app/src/main/jniLibs/x86_64/libstockfish.so`
+
+يتم تنفيذ هذا البناء **تلقائياً** داخل GitHub Actions قبل بناء الـ APK.
+
+---
+
+## خطوات رفع المشروع إلى GitHub وبناء APK تلقائياً
+
+### 1. رفع المشروع إلى مستودع `ChessX` على GitHub
+إذا قمت بتصدير المشروع من AI Studio أو تحميل ملف الـ ZIP وفك ضغطه، نفّذ الأوامر التالية داخل مجلد المشروع:
+
+```bash
+git init
+git add .
+git commit -m "Initial ChessX Android project with Stockfish & GitHub Actions"
+git branch -M main
+git remote add origin https://github.com/<USERNAME>/ChessX.git
+git push -u origin main
+```
+
+### 2. تشغيل البناء التلقائي وتنزيل ملف الـ APK من GitHub Actions
+1. افتح مستودع **ChessX** على GitHub ثم اضغط على تبويب **Actions**.
+2. ستجد سير العمل **Android CI - Build ChessX APK** يعمل تلقائياً بعد كل `push` إلى `main` أو `master` (ويمكنك تشغيله يدوياً عبر زر **Run workflow**).
+3. عند اكتمال البناء بنجاح (علامة خضراء)، افتح صفحة التشغيل ثم انزل إلى قسم **Artifacts**.
+4. قم بتنزيل الملف المضغوط **ChessX-debug-apk**، وبداخله ستجد ملف التثبيت:
+   `app-debug.apk` (ولا يحتاج أي مفاتيح توقيع سرية).
+
+> **إعداد Release APK موقّع (اختياري):** إذا أردت توليد نسخة Release موقّعة تلقائياً في GitHub Actions، أضف الأسرار التالية في `Settings -> Secrets and variables -> Actions`:
+> `ANDROID_KEYSTORE_BASE64`، `ANDROID_KEYSTORE_PASSWORD`، `ANDROID_KEY_ALIAS`، `ANDROID_KEY_PASSWORD`.
+
+---
+
+## خطوات تثبيت ChessX على هاتف أندرويد
+
+1. انقل ملف `app-debug.apk` إلى هاتفك الأندرويد واضغط عليه للتثبيت (فعّل خيار **التثبيت من مصادر غير معروفة** للمتصفح أو مدير الملفات عند الطلب).
+2. افتح تطبيق **ChessX**.
+3. اضغط على **تشغيل المساعد** — سيطلب التطبيق منك منح إذن **الظهور فوق التطبيقات الأخرى** (`Display over other apps`) وإذن الإشعارات (في أندرويد 13+).
+4. بعد الموافقة على الإذن، ستظهر أيقونة **ChessX** العائمة على الشاشة.
+5. افتح **Chrome** أو أي تطبيق تدريب واضغط على أيقونة **ChessX** العائمة لفتح الرقعة وتغيير حجمها أو تحريكها أو بدء التحليل.

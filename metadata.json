@@ -1,0 +1,8 @@
+{
+  "name": "ChessX",
+  "description": "ChessX Android Floating Chess Coach — Native Kotlin + Stockfish UCI + Arabic Personal Coach Project & Exporter",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
