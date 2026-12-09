@@ -454,7 +454,7 @@ git push -u origin main`}
                 <h3 className="text-sm font-bold text-[#E2B94B]">02. تنزيل app-debug.apk من GitHub Actions</h3>
                 <ol className="list-decimal list-inside space-y-2 text-sm text-slate-300 leading-relaxed">
                   <li>افتح مستودع ChessX على GitHub وانتقل إلى تبويب Actions.</li>
-                  <li>يعمل سير العمل Android CI - Build ChessX APK تلقائياً على main و master و pull_request و workflow_dispatch.</li>
+                  <li>اختر Android CI - Build ChessX APK واضغط على زر Run workflow لتشغيل البناء يدوياً فقط وقتما تشاء.</li>
                   <li>يقوم تلقائياً بتثبيت JDK 17 و Android SDK 35 و NDK 27 وبناء Stockfish 16 وتشغيل اختبارات الوحدة.</li>
                   <li>بعد انتهاء البناء بنجاح، قم بتنزيل Artifact باسم <code className="text-xs text-emerald-400">ChessX-debug-apk</code> الذي يحتوي على <code className="text-xs">app/build/outputs/apk/debug/app-debug.apk</code>.</li>
                 </ol>

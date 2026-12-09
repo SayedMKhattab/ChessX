@@ -97,9 +97,9 @@ git remote add origin https://github.com/<USERNAME>/ChessX.git
 git push -u origin main
 ```
 
-### 2. تشغيل البناء التلقائي وتنزيل ملف الـ APK من GitHub Actions
+### 2. تشغيل البناء يدوياً وتنزيل ملف الـ APK من GitHub Actions
 1. افتح مستودع **ChessX** على GitHub ثم اضغط على تبويب **Actions**.
-2. ستجد سير العمل **Android CI - Build ChessX APK** يعمل تلقائياً بعد كل `push` إلى `main` أو `master` (ويمكنك تشغيله يدوياً عبر زر **Run workflow**).
+2. اختر سير العمل **Android CI - Build ChessX APK** من القائمة الجانبية، ثم اضغط على زر **Run workflow** لتشغيله يدوياً وقتما تريد (لن يعمل تلقائياً عند كل تعديل).
 3. عند اكتمال البناء بنجاح (علامة خضراء)، افتح صفحة التشغيل ثم انزل إلى قسم **Artifacts**.
 4. قم بتنزيل الملف المضغوط **ChessX-debug-apk**، وبداخله ستجد ملف التثبيت:
    `app-debug.apk` (ولا يحتاج أي مفاتيح توقيع سرية).

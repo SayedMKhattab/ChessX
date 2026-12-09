@@ -1,11 +1,13 @@
 name: Android CI - Build ChessX APK
 
 on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Build signed Release APK too (requires keystore secrets)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -76,19 +78,26 @@ jobs:
           retention-days: 30
 
       - name: Optional Release APK Build (when signing secrets are configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        id: release
         env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > /tmp/chessx-release.jks
-          export ANDROID_KEYSTORE_PATH="/tmp/chessx-release.jks"
-          gradle --no-daemon assembleRelease
-          rm -f /tmp/chessx-release.jks
+          if [ "${{ inputs.build_release }}" = "true" ] && [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > /tmp/chessx-release.jks
+            export ANDROID_KEYSTORE_PATH="/tmp/chessx-release.jks"
+            gradle --no-daemon assembleRelease
+            rm -f /tmp/chessx-release.jks
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping signed Release APK (manual debug build completed)."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Release APK Artifact (if built)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: steps.release.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ChessX-release-apk
