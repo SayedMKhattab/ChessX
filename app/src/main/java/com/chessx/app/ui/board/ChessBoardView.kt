@@ -20,6 +20,8 @@ import com.chessx.app.chess.Piece
 import com.chessx.app.chess.PieceColor
 import com.chessx.app.chess.PieceType
 import com.chessx.app.chess.Square
+import android.graphics.Typeface
+import com.chessx.app.coach.ChessXMoveClass
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
@@ -41,6 +43,7 @@ class ChessBoardView @JvmOverloads constructor(
     private var bestMoveArrow: Move? = null
     private var showCoordinates: Boolean = true
     private var isInCheck: Boolean = false
+    private var highlightedClass: ChessXMoveClass? = null
 
     private val lightSquarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E6DFCF")
@@ -50,6 +53,22 @@ class ChessBoardView @JvmOverloads constructor(
     }
     private val lastMovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(95, 226, 185, 75)
+    }
+    private val brilliantFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(120, 34, 211, 238)
+    }
+    private val brilliantBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22D3EE")
+        style = Paint.Style.STROKE
+    }
+    private val brilliantGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(145, 226, 185, 75)
@@ -101,7 +120,8 @@ class ChessBoardView @JvmOverloads constructor(
         lastMove: Move?,
         bestMoveArrow: Move?,
         showCoordinates: Boolean,
-        isInCheck: Boolean
+        isInCheck: Boolean,
+        highlightedClass: ChessXMoveClass? = null
     ) {
         this.boardState = board
         this.orientationColor = playerColor
@@ -111,6 +131,7 @@ class ChessBoardView @JvmOverloads constructor(
         this.bestMoveArrow = bestMoveArrow
         this.showCoordinates = showCoordinates
         this.isInCheck = isInCheck
+        this.highlightedClass = highlightedClass
         invalidate()
     }
 
@@ -132,6 +153,7 @@ class ChessBoardView @JvmOverloads constructor(
         val sqSize = boardSize / 8f
 
         val checkKingSquare = if (isInCheck) boardState.findKing(boardState.sideToMove) else null
+        val isBrilliantMove = highlightedClass == ChessXMoveClass.BRILLIANT
 
         for (visualRow in 0..7) {
             for (visualCol in 0..7) {
@@ -150,9 +172,34 @@ class ChessBoardView @JvmOverloads constructor(
                     if (isLightSquare) lightSquarePaint else darkSquarePaint
                 )
 
-                // Last move highlight
+                // Last move highlight (cyan glow for Brilliant Move, warm gold otherwise)
                 if (lastMove?.from == square || lastMove?.to == square) {
-                    canvas.drawRect(left, top, right, bottom, lastMovePaint)
+                    if (isBrilliantMove) {
+                        canvas.drawRect(left, top, right, bottom, brilliantFillPaint)
+                        if (lastMove?.to == square) {
+                            val cx = left + sqSize / 2f
+                            val cy = top + sqSize / 2f
+                            brilliantGlowPaint.shader = RadialGradient(
+                                cx,
+                                cy,
+                                sqSize * 0.6f,
+                                Color.argb(170, 34, 211, 238),
+                                Color.TRANSPARENT,
+                                Shader.TileMode.CLAMP
+                            )
+                            canvas.drawRect(left, top, right, bottom, brilliantGlowPaint)
+                            brilliantBorderPaint.strokeWidth = sqSize * 0.06f
+                            canvas.drawRect(
+                                left + sqSize * 0.03f,
+                                top + sqSize * 0.03f,
+                                right - sqSize * 0.03f,
+                                bottom - sqSize * 0.03f,
+                                brilliantBorderPaint
+                            )
+                        }
+                    } else {
+                        canvas.drawRect(left, top, right, bottom, lastMovePaint)
+                    }
                 }
 
                 // Selected square highlight
@@ -221,6 +268,12 @@ class ChessBoardView @JvmOverloads constructor(
                         canvas.drawCircle(cx, cy, sqSize * 0.16f, legalDotPaint)
                     }
                 }
+
+                // Classification corner badge on destination square of lastMove
+                val cls = highlightedClass
+                if (cls != null && lastMove?.to == square && cls != ChessXMoveClass.GOOD && cls != ChessXMoveClass.NEEDS_DEEPER) {
+                    drawClassificationBadge(canvas, cls, right, top, sqSize)
+                }
             }
         }
 
@@ -228,6 +281,29 @@ class ChessBoardView @JvmOverloads constructor(
         bestMoveArrow?.let { move ->
             drawBestMoveArrow(canvas, move, sqSize)
         }
+    }
+
+    private fun drawClassificationBadge(
+        canvas: Canvas,
+        moveClass: ChessXMoveClass,
+        right: Float,
+        top: Float,
+        sqSize: Float
+    ) {
+        val radius = sqSize * 0.19f
+        val cx = right - radius - sqSize * 0.04f
+        val cy = top + radius + sqSize * 0.04f
+        badgeBgPaint.color = Color.parseColor(moveClass.badgeHex)
+        canvas.drawCircle(cx, cy, radius, badgeBgPaint)
+
+        badgeTextPaint.color = if (moveClass == ChessXMoveClass.BRILLIANT || moveClass == ChessXMoveClass.INACCURACY) {
+            Color.parseColor("#0F172A")
+        } else {
+            Color.WHITE
+        }
+        badgeTextPaint.textSize = radius * 1.15f
+        val textY = cy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+        canvas.drawText(moveClass.symbol, cx, textY, badgeTextPaint)
     }
 
     private fun drawPiece(canvas: Canvas, piece: Piece, left: Float, top: Float, sqSize: Float) {

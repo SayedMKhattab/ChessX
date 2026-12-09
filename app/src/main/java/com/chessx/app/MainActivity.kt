@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -49,6 +50,7 @@ import androidx.core.content.ContextCompat
 import com.chessx.app.chess.PieceColor
 import com.chessx.app.overlay.FloatingAssistantService
 import com.chessx.app.ui.screens.BoardScreen
+import com.chessx.app.ui.screens.BrilliantMovesScreen
 import com.chessx.app.ui.screens.HistoryAndGuideScreen
 import com.chessx.app.ui.screens.HomeScreen
 import com.chessx.app.ui.screens.SettingsScreen
@@ -126,13 +128,20 @@ class MainActivity : ComponentActivity() {
                                 NavigationBarItem(
                                     selected = selectedTab == 2,
                                     onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Default.History, contentDescription = null) },
-                                    label = { Text("السجل والدليل") },
+                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                    label = { Text("العبقرية") },
                                     colors = navColors
                                 )
                                 NavigationBarItem(
                                     selected = selectedTab == 3,
                                     onClick = { selectedTab = 3 },
+                                    icon = { Icon(Icons.Default.History, contentDescription = null) },
+                                    label = { Text("السجل") },
+                                    colors = navColors
+                                )
+                                NavigationBarItem(
+                                    selected = selectedTab == 4,
+                                    onClick = { selectedTab = 4 },
                                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                                     label = { Text("الإعدادات") },
                                     colors = navColors
@@ -173,11 +182,30 @@ class MainActivity : ComponentActivity() {
                                     onStepBackward = { controller.stepReviewBackward() },
                                     onStepForward = { controller.stepReviewForward() },
                                     onGoToMoveIndex = { idx -> controller.goToReviewIndex(idx) },
+                                    onVerifyLastMove = { controller.verifyLastMoveWithStockfish() },
+                                    onReplayCombination = { rec -> controller.replayCombination(rec) },
+                                    onStopReplay = { controller.stopCombinationReplay() },
+                                    onOpenBrilliantMoves = { selectedTab = 2 },
                                     onImportFenOrPgn = { raw -> controller.importFenOrPgn(raw) },
                                     onExportFen = { controller.exportCurrentFen() },
                                     onToggleColor = { color -> controller.setPlayerColor(color) }
                                 )
-                                2 -> HistoryAndGuideScreen(
+                                2 -> BrilliantMovesScreen(
+                                    state = uiState,
+                                    onAnalyzePgn = { raw -> controller.analyzePgnForBrilliantMoves(raw) },
+                                    onAnalyzeCurrentGame = { controller.analyzeCurrentGameForBrilliantMoves() },
+                                    onCancelReview = { controller.cancelPgnReview() },
+                                    onNavigateToMove = { rec, fromPgn ->
+                                        controller.navigateToBrilliantMove(rec, fromPgn)
+                                        selectedTab = 1
+                                    },
+                                    onReplayCombination = { rec ->
+                                        controller.replayCombination(rec)
+                                        selectedTab = 1
+                                    },
+                                    onClearSavedBrilliantMoves = { controller.clearSavedBrilliantMoves() }
+                                )
+                                3 -> HistoryAndGuideScreen(
                                     state = uiState,
                                     onLoadHistoryEntry = { entry ->
                                         controller.loadHistoryEntry(entry)
@@ -185,7 +213,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onClearHistory = { controller.clearAnalysisHistory() }
                                 )
-                                3 -> SettingsScreen(
+                                4 -> SettingsScreen(
                                     state = uiState,
                                     onUpdateSettings = { updated -> controller.updateSettings(updated) }
                                 )

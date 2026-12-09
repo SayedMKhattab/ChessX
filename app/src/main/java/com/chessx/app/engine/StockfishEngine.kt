@@ -1,6 +1,8 @@
 package com.chessx.app.engine
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,11 +13,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class StockfishEngine(private val context: Context) {
@@ -23,6 +27,7 @@ class StockfishEngine(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioMutex = Mutex()
     private val isStarted = AtomicBoolean(false)
+    private val pendingWaiters = ConcurrentHashMap<Long, CompletableDeferred<Result<EngineAnalysis>>>()
 
     private var process: Process? = null
     private var writer: BufferedWriter? = null
@@ -44,7 +49,17 @@ class StockfishEngine(private val context: Context) {
             }
         },
         onStatusChanged = { newStatus -> _status.value = newStatus },
-        onAnalysisChanged = { newAnalysis -> _analysis.value = newAnalysis }
+        onAnalysisChanged = { newAnalysis ->
+            _analysis.value = newAnalysis
+            if (newAnalysis != null && newAnalysis.isFinal) {
+                pendingWaiters.remove(newAnalysis.searchId)?.complete(Result.success(newAnalysis))
+            }
+        },
+        onSearchCancelled = { searchId ->
+            pendingWaiters.remove(searchId)?.complete(
+                Result.failure(CancellationException("تم إيقاف التحليل أو استبداله بموقف أحدث"))
+            )
+        }
     )
 
     fun initialize(threads: Int = 2, hashMb: Int = 16) {
@@ -103,6 +118,46 @@ class StockfishEngine(private val context: Context) {
         }
     }
 
+    suspend fun analyzePositionAndWait(
+        fen: String,
+        mode: AnalysisMode = AnalysisMode.REVIEW,
+        targetDepth: Int = 12,
+        moveTimeMs: Long = 1400L
+    ): Result<EngineAnalysis> {
+        val deferred = CompletableDeferred<Result<EngineAnalysis>>()
+        var assignedId: Long? = null
+
+        ioMutex.withLock {
+            if (process == null || process?.isAlive != true) {
+                startProcessLocked()
+            }
+            if (process?.isAlive != true) {
+                return Result.failure(IllegalStateException("محرك Stockfish غير متاح على الجهاز"))
+            }
+
+            val req = coordinator.requestAnalysis(
+                fen = fen,
+                mode = mode,
+                targetDepth = targetDepth,
+                moveTimeMs = moveTimeMs
+            )
+            if (req.isFailure) {
+                return Result.failure(req.exceptionOrNull() ?: IllegalArgumentException("FEN غير صالح"))
+            }
+            assignedId = req.getOrThrow()
+            pendingWaiters[assignedId!!] = deferred
+        }
+
+        val waited = withTimeoutOrNull(moveTimeMs + 5000L) {
+            deferred.await()
+        }
+        if (waited == null) {
+            assignedId?.let { pendingWaiters.remove(it) }
+            return Result.failure(IllegalStateException("انتهت مهلة تحليل المحرك للموقف"))
+        }
+        return waited
+    }
+
     fun stopAnalysis() {
         scope.launch {
             ioMutex.withLock {
@@ -128,6 +183,10 @@ class StockfishEngine(private val context: Context) {
 
     fun shutdown() {
         isStarted.set(false)
+        pendingWaiters.values.forEach {
+            it.complete(Result.failure(CancellationException("تم إغلاق المحرك")))
+        }
+        pendingWaiters.clear()
         destroyProcessLocked()
         _status.value = EngineStatus.Idle
         scope.cancel()

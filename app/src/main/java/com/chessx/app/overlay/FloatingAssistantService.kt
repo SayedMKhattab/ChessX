@@ -76,12 +76,50 @@ class FloatingAssistantService : Service() {
 
     private var currentWindowScaleIndex = 1 // 0 = Compact, 1 = Standard, 2 = Large
     private var customBoardSizePx: Int? = null
+    private var lastBubbleX: Int? = null
+    private var lastBubbleY: Int? = null
+    private var lastBoardX: Int? = null
+    private var lastBoardY: Int? = null
+
+    private val overlayPrefs by lazy {
+        getSharedPreferences("chessx_overlay_prefs", Context.MODE_PRIVATE)
+    }
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         controller = (application as ChessXApplication).controller
+        loadSavedPositions()
         createNotificationChannel()
+    }
+
+    private fun loadSavedPositions() {
+        if (overlayPrefs.contains(KEY_BUBBLE_X) && overlayPrefs.contains(KEY_BUBBLE_Y)) {
+            lastBubbleX = overlayPrefs.getInt(KEY_BUBBLE_X, 0)
+            lastBubbleY = overlayPrefs.getInt(KEY_BUBBLE_Y, 0)
+        }
+        if (overlayPrefs.contains(KEY_BOARD_X) && overlayPrefs.contains(KEY_BOARD_Y)) {
+            lastBoardX = overlayPrefs.getInt(KEY_BOARD_X, 0)
+            lastBoardY = overlayPrefs.getInt(KEY_BOARD_Y, 0)
+        }
+    }
+
+    private fun saveBubblePosition(x: Int, y: Int) {
+        lastBubbleX = x
+        lastBubbleY = y
+        overlayPrefs.edit()
+            .putInt(KEY_BUBBLE_X, x)
+            .putInt(KEY_BUBBLE_Y, y)
+            .apply()
+    }
+
+    private fun saveBoardPosition(x: Int, y: Int) {
+        lastBoardX = x
+        lastBoardY = y
+        overlayPrefs.edit()
+            .putInt(KEY_BOARD_X, x)
+            .putInt(KEY_BOARD_Y, y)
+            .apply()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -146,12 +184,16 @@ class FloatingAssistantService : Service() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
+    @SuppressLint("ClickableViewAccessibility", "RtlHardcoded")
     private fun showBubble() {
         removeBoardWindowOnly()
         if (bubbleView != null) return
 
+        val dm = resources.displayMetrics
         val sizePx = dp(58)
+        val maxX = (dm.widthPixels - sizePx).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - sizePx).coerceAtLeast(0)
+
         val container = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -179,16 +221,19 @@ class FloatingAssistantService : Service() {
             )
         )
 
+        val initialX = (lastBubbleX ?: dp(16)).coerceIn(0, maxX)
+        val initialY = (lastBubbleY ?: dp(180)).coerceIn(0, maxY)
+
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
             overlayLayoutType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(180)
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = initialX
+            y = initialY
         }
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -214,14 +259,18 @@ class FloatingAssistantService : Service() {
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         moved = true
                     }
-                    params.x = startX + dx
-                    params.y = startY + dy
+                    params.x = (startX + dx).coerceIn(0, maxX)
+                    params.y = (startY + dy).coerceIn(0, maxY)
+                    lastBubbleX = params.x
+                    lastBubbleY = params.y
                     runCatching { windowManager.updateViewLayout(container, params) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         showBoardWindow()
+                    } else {
+                        saveBubblePosition(params.x, params.y)
                     }
                     true
                 }
@@ -235,7 +284,7 @@ class FloatingAssistantService : Service() {
         controller.setFloatingState(running = true, expanded = false)
     }
 
-    @SuppressLint("ClickableViewAccessibility")
+    @SuppressLint("ClickableViewAccessibility", "RtlHardcoded")
     private fun showBoardWindow() {
         removeBubbleOnly()
         if (boardWindowView != null) {
@@ -262,6 +311,8 @@ class FloatingAssistantService : Service() {
             setPadding(dp(10), dp(8), dp(10), dp(10))
         }
 
+        val maxBoardX = (dm.widthPixels - defaultWidth).coerceAtLeast(0)
+        val maxBoardY = (dm.heightPixels - dp(180)).coerceAtLeast(0)
         val params = WindowManager.LayoutParams(
             defaultWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -269,9 +320,9 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (dm.widthPixels - defaultWidth) / 2
-            y = dp(48)
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = (lastBoardX ?: ((dm.widthPixels - defaultWidth) / 2)).coerceIn(0, maxBoardX)
+            y = (lastBoardY ?: dp(48)).coerceIn(0, maxBoardY)
         }
 
         // 1. Header bar (draggable)
@@ -307,6 +358,8 @@ class FloatingAssistantService : Service() {
                 else -> (dm.widthPixels * 0.88f).toInt()
             }.coerceIn(dp(260), dm.widthPixels - dp(16))
             params.width = nextWidth
+            params.x = params.x.coerceIn(0, (dm.widthPixels - nextWidth).coerceAtLeast(0))
+            saveBoardPosition(params.x, params.y)
             updateBoardDimension(nextWidth - dp(20))
             runCatching { windowManager.updateViewLayout(root, params) }
         }
@@ -341,9 +394,16 @@ class FloatingAssistantService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = (startX + (event.rawX - downRawX).toInt()).coerceIn(0, dm.widthPixels - dp(80))
+                    val curMaxX = (dm.widthPixels - params.width).coerceAtLeast(0)
+                    params.x = (startX + (event.rawX - downRawX).toInt()).coerceIn(0, curMaxX)
                     params.y = (startY + (event.rawY - downRawY).toInt()).coerceIn(0, dm.heightPixels - dp(120))
+                    lastBoardX = params.x
+                    lastBoardY = params.y
                     runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    saveBoardPosition(params.x, params.y)
                     true
                 }
                 else -> false
@@ -531,8 +591,13 @@ class FloatingAssistantService : Service() {
                     val newWidth = (resizeStartWidth + delta).coerceIn(dp(250), dm.widthPixels - dp(12))
                     customBoardSizePx = newWidth
                     params.width = newWidth
+                    params.x = params.x.coerceIn(0, (dm.widthPixels - newWidth).coerceAtLeast(0))
                     updateBoardDimension(newWidth - dp(20))
                     runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    saveBoardPosition(params.x, params.y)
                     true
                 }
                 else -> false
@@ -576,7 +641,8 @@ class FloatingAssistantService : Service() {
             lastMove = state.lastMove,
             bestMoveArrow = bestMove,
             showCoordinates = state.settings.showCoordinates,
-            isInCheck = state.isInCheck
+            isInCheck = state.isInCheck,
+            highlightedClass = state.currentMoveEvaluation?.classification
         )
 
         promotionBar?.visibility = if (state.pendingPromotion != null) View.VISIBLE else View.GONE
@@ -605,11 +671,17 @@ class FloatingAssistantService : Service() {
                 else -> "—"
             }
 
+        val moveEval = state.currentMoveEvaluation
         if (!state.feedbackMessage.isNullOrBlank()) {
             statusBannerText?.visibility = View.VISIBLE
             statusBannerText?.text = state.feedbackMessage
+        } else if (moveEval?.classification == com.chessx.app.coach.ChessXMoveClass.BRILLIANT) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.setTextColor(Color.parseColor("#22D3EE"))
+            statusBannerText?.text = "!! نقلة عبقرية (${moveEval.moveSan}) — ${moveEval.reasonType?.arabicTitle ?: "تكتيك دقيق"}"
         } else if (state.engineStatus is EngineStatus.Error) {
             statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.setTextColor(Color.parseColor("#FBBF24"))
             statusBannerText?.text = state.engineStatus.arabicMessage
         } else {
             statusBannerText?.visibility = View.GONE
@@ -626,16 +698,22 @@ class FloatingAssistantService : Service() {
                 coachPlanText?.text = ""
             }
             state.analysisMode != com.chessx.app.engine.AnalysisMode.REVIEW && state.board.sideToMove != state.playerColor -> {
-                bestMoveHeaderText?.text = "في انتظار نقلة الخصم"
-                coachBestMoveText?.text = "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). حرّك نقلة الخصم على الرقعة لبدء التحليل."
-                coachWhyText?.text = ""
+                bestMoveHeaderText?.text = if (moveEval != null) {
+                    "النقلة السابقة ${moveEval.moveSan}: ${moveEval.classification.symbol} ${moveEval.classification.arabicLabel}"
+                } else {
+                    "في انتظار نقلة الخصم"
+                }
+                coachBestMoveText?.text = moveEval?.whyExceptionalArabic
+                    ?: "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). حرّك نقلة الخصم على الرقعة لبدء التحليل."
+                coachWhyText?.text = moveEval?.tacticalContinuationSan?.takeIf { it.isNotBlank() }?.let { "التفريعة: $it" } ?: ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""
                 coachPlanText?.text = ""
             }
             advice != null -> {
                 val candSummary = advice.candidateMoves.joinToString(" | ") { "${it.rank}.${it.san}(${it.evaluationLabel})" }
-                bestMoveHeaderText?.text = "أفضل نقلة: ${advice.bestMoveSan} · ${advice.status.arabicLabel}"
+                val classTag = moveEval?.let { " | آخر نقلة: ${it.moveSan} ${it.classification.symbol}" } ?: ""
+                bestMoveHeaderText?.text = "أفضل نقلة: ${advice.bestMoveSan} · ${advice.status.arabicLabel}$classTag"
                 coachBestMoveText?.text = "${advice.bestMoveText}${if (!advice.changeReason.isNullOrBlank()) "\n${advice.changeReason}" else ""}"
                 coachWhyText?.text = "لماذا؟ ${advice.whyBetterText}\nأفضل 3 بدائل: $candSummary"
                 coachThreatText?.text = if (advice.tacticalWarnings.isNotEmpty()) {
@@ -691,6 +769,7 @@ class FloatingAssistantService : Service() {
     }
 
     private fun removeBubbleOnly() {
+        bubbleParams?.let { saveBubblePosition(it.x, it.y) }
         bubbleView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -699,6 +778,7 @@ class FloatingAssistantService : Service() {
     }
 
     private fun removeBoardWindowOnly() {
+        boardWindowParams?.let { saveBoardPosition(it.x, it.y) }
         boardWindowView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -801,5 +881,9 @@ class FloatingAssistantService : Service() {
         const val ACTION_STOP = "com.chessx.app.action.STOP"
         const val ACTION_TOGGLE_WINDOW = "com.chessx.app.action.TOGGLE"
         const val ACTION_EXPAND_WINDOW = "com.chessx.app.action.EXPAND"
+        private const val KEY_BUBBLE_X = "bubble_x"
+        private const val KEY_BUBBLE_Y = "bubble_y"
+        private const val KEY_BOARD_X = "board_x"
+        private const val KEY_BOARD_Y = "board_y"
     }
 }

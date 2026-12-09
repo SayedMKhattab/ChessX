@@ -32,7 +32,8 @@ interface UciTransport {
 class UciSessionCoordinator(
     private val transport: UciTransport,
     private val onStatusChanged: (EngineStatus) -> Unit,
-    private val onAnalysisChanged: (EngineAnalysis?) -> Unit
+    private val onAnalysisChanged: (EngineAnalysis?) -> Unit,
+    private val onSearchCancelled: (Long) -> Unit = {}
 ) {
     private val lock = Any()
 
@@ -63,6 +64,8 @@ class UciSessionCoordinator(
             this.hashMb = hashMb.coerceIn(8, 64)
             uciInitialized = false
             engineReady = false
+            activeSearch?.let { onSearchCancelled(it.searchId) }
+            pendingSearch?.let { onSearchCancelled(it.searchId) }
             activeSearch = null
             stoppingActiveSearch = false
             pendingSearch = null
@@ -108,18 +111,20 @@ class UciSessionCoordinator(
                 board = parsedBoard,
                 mode = mode,
                 targetDepth = targetDepth.coerceIn(6, 24),
-                moveTimeMs = moveTimeMs.coerceIn(500L, 20000L)
+                moveTimeMs = moveTimeMs.coerceIn(400L, 20000L)
             )
 
             // Reset UI output immediately so old board moves never stay displayed
             onAnalysisChanged(null)
 
             if (!engineReady) {
+                pendingSearch?.let { onSearchCancelled(it.searchId) }
                 pendingSearch = req
                 return Result.success(req.searchId)
             }
 
             if (activeSearch != null) {
+                pendingSearch?.let { onSearchCancelled(it.searchId) }
                 pendingSearch = req
                 if (!stoppingActiveSearch) {
                     stoppingActiveSearch = true
@@ -135,6 +140,7 @@ class UciSessionCoordinator(
 
     fun stopCurrentSearch() {
         synchronized(lock) {
+            pendingSearch?.let { onSearchCancelled(it.searchId) }
             pendingSearch = null
             if (activeSearch != null && !stoppingActiveSearch) {
                 stoppingActiveSearch = true
@@ -228,7 +234,11 @@ class UciSessionCoordinator(
                             isFinal = true,
                             overrideBestUci = parsed.first
                         )
+                    } else {
+                        onSearchCancelled(current.searchId)
                     }
+                } else {
+                    onSearchCancelled(current.searchId)
                 }
 
                 val nextReq = pendingSearch

@@ -195,6 +195,84 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // ChessX Move Classification & Brilliant Verification Thresholds
+        Card(
+            colors = CardDefaults.cardColors(containerColor = ChessXSurface),
+            border = BorderStroke(1.dp, ChessXBorder),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "عتبات تصنيف ChessX والتحقق من النقلات العبقرية",
+                    color = ChessXGold,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "تصنيفات خاصة بتطبيق ChessX مبنية على تغيّر تقييم Stockfish. أي نقلة دون حد العمق المطلوب تُعرض كـ \"يحتاج تحليل أعمق\".",
+                    color = ChessXTextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp
+                )
+
+                Text(
+                    text = "الحد الأدنى لعمق التحقق (Depth)",
+                    color = ChessXTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(8, 10, 12, 14).forEach { depth ->
+                        SettingOptionButton(
+                            label = "عمق $depth",
+                            selected = s.thresholds.minVerificationDepth == depth,
+                            onClick = {
+                                onUpdateSettings(
+                                    s.copy(thresholds = s.thresholds.copy(minVerificationDepth = depth))
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "صرامة عتبات الأخطاء (عدم الدقة / خطأ / خطأ فادح)",
+                    color = ChessXTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        Triple(40, 100, 200) to "صارم",
+                        Triple(50, 120, 250) to "متوازن",
+                        Triple(70, 150, 300) to "مرن"
+                    ).forEach { (preset, label) ->
+                        val (inacc, mist, blund) = preset
+                        val selected = s.thresholds.inaccuracyThresholdCp == inacc &&
+                            s.thresholds.mistakeThresholdCp == mist &&
+                            s.thresholds.blunderThresholdCp == blund
+                        SettingOptionButton(
+                            label = "$label ($inacc/$mist/$blund)",
+                            selected = selected,
+                            onClick = {
+                                onUpdateSettings(
+                                    s.copy(
+                                        thresholds = s.thresholds.copy(
+                                            inaccuracyThresholdCp = inacc,
+                                            mistakeThresholdCp = mist,
+                                            blunderThresholdCp = blund
+                                        )
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

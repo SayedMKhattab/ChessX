@@ -44,6 +44,10 @@ class ChessGame(
     val canStepForward: Boolean
         get() = cursor < timeline.lastIndex
 
+    fun boardBeforeCurrentMove(): BoardState? = timeline.getOrNull(cursor - 1)?.board
+
+    fun boardAtIndex(index: Int): BoardState? = timeline.getOrNull(index)?.board
+
     fun setPlayerColor(color: PieceColor) {
         playerColor = color
     }
