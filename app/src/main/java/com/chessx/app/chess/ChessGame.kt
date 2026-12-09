@@ -13,8 +13,8 @@ class ChessGame(
         private set
 
     private var initialStartFen: String = initialFen
-    private val snapshots = mutableListOf<HistorySnapshot>()
-    private val positionCounts = mutableMapOf<String, Int>()
+    private val timeline = mutableListOf<HistorySnapshot>()
+    private var cursor: Int = 0
 
     var currentState: BoardState = FenParser.parse(initialFen).getOrThrow()
         private set
@@ -24,13 +24,25 @@ class ChessGame(
     }
 
     val moveHistory: List<ExecutedMove>
-        get() = snapshots.mapNotNull { it.moveRecord }
+        get() = timeline.drop(1).mapNotNull { it.moveRecord }
+
+    val activeMoveHistory: List<ExecutedMove>
+        get() = timeline.subList(1, cursor + 1).mapNotNull { it.moveRecord }
+
+    val currentMoveIndex: Int
+        get() = cursor
+
+    val totalMovesCount: Int
+        get() = timeline.size - 1
 
     val lastMove: ExecutedMove?
-        get() = snapshots.lastOrNull()?.moveRecord
+        get() = timeline.getOrNull(cursor)?.moveRecord
 
     val canUndo: Boolean
-        get() = snapshots.size > 1
+        get() = cursor > 0
+
+    val canStepForward: Boolean
+        get() = cursor < timeline.lastIndex
 
     fun setPlayerColor(color: PieceColor) {
         playerColor = color
@@ -39,7 +51,7 @@ class ChessGame(
     fun startNewGame(color: PieceColor, fen: String = FenParser.STANDARD_FEN): Result<Unit> {
         val parsed = FenParser.parse(fen)
         return parsed.map { board ->
-            resetWithBoard(board, color, fen)
+            resetWithBoard(board, color, fen.trim())
         }
     }
 
@@ -124,21 +136,47 @@ class ChessGame(
             fenAfter = nextBoard.toFen()
         )
 
+        // If user branched from an earlier review cursor, truncate future timeline
+        while (timeline.lastIndex > cursor) {
+            timeline.removeAt(timeline.lastIndex)
+        }
+
         currentState = nextBoard
-        snapshots.add(HistorySnapshot(nextBoard, executed))
-        val key = nextBoard.toPositionKey()
-        positionCounts[key] = (positionCounts[key] ?: 0) + 1
+        timeline.add(HistorySnapshot(nextBoard, executed))
+        cursor = timeline.lastIndex
 
         return Result.success(executed)
     }
 
     fun undo(): Boolean {
-        if (snapshots.size <= 1) return false
-        val removed = snapshots.removeAt(snapshots.lastIndex)
-        val key = removed.board.toPositionKey()
-        val count = positionCounts[key] ?: 0
-        if (count <= 1) positionCounts.remove(key) else positionCounts[key] = count - 1
-        currentState = snapshots.last().board
+        if (cursor <= 0) return false
+        while (timeline.lastIndex > cursor) {
+            timeline.removeAt(timeline.lastIndex)
+        }
+        timeline.removeAt(timeline.lastIndex)
+        cursor = timeline.lastIndex
+        currentState = timeline[cursor].board
+        return true
+    }
+
+    fun stepBackward(): Boolean {
+        if (cursor <= 0) return false
+        cursor--
+        currentState = timeline[cursor].board
+        return true
+    }
+
+    fun stepForward(): Boolean {
+        if (cursor >= timeline.lastIndex) return false
+        cursor++
+        currentState = timeline[cursor].board
+        return true
+    }
+
+    fun goToMoveIndex(index: Int): Boolean {
+        if (index !in 0..timeline.lastIndex) return false
+        cursor = index
+        currentState = timeline[cursor].board
         return true
     }
 
@@ -159,8 +197,14 @@ class ChessGame(
         }
         if (currentState.halfmoveClock >= 100) return GameResult.DRAW_FIFTY_MOVE
         if (MoveGenerator.isInsufficientMaterial(currentState)) return GameResult.DRAW_INSUFFICIENT_MATERIAL
-        val currentKey = currentState.toPositionKey()
-        if ((positionCounts[currentKey] ?: 0) >= 3) return GameResult.DRAW_THREEFOLD_REPETITION
+
+        val counts = mutableMapOf<String, Int>()
+        for (i in 0..cursor) {
+            val key = timeline[i].board.toPositionKey()
+            val c = (counts[key] ?: 0) + 1
+            if (c >= 3) return GameResult.DRAW_THREEFOLD_REPETITION
+            counts[key] = c
+        }
         return GameResult.ONGOING
     }
 
@@ -173,7 +217,7 @@ class ChessGame(
             sb.appendLine("[FEN \"$initialStartFen\"]")
             sb.appendLine()
         }
-        val history = moveHistory
+        val history = activeMoveHistory
         var i = 0
         var moveNum = 1
         while (i < history.size) {
@@ -191,9 +235,8 @@ class ChessGame(
         playerColor = color
         initialStartFen = startFen
         currentState = board
-        snapshots.clear()
-        positionCounts.clear()
-        snapshots.add(HistorySnapshot(board, null))
-        positionCounts[board.toPositionKey()] = 1
+        timeline.clear()
+        timeline.add(HistorySnapshot(board, null))
+        cursor = 0
     }
 }

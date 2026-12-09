@@ -115,24 +115,45 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "عمق التحليل السريع / العميق",
+                    text = "مدة التحليل السريع (Quick Analysis)",
                     color = ChessXTextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    SettingOptionButton(
-                        label = "سريع (10 / 16)",
-                        selected = s.quickAnalysisDepth == 10,
-                        onClick = { onUpdateSettings(s.copy(quickAnalysisDepth = 10, deepAnalysisDepth = 16)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SettingOptionButton(
-                        label = "متوازن (12 / 18)",
-                        selected = s.quickAnalysisDepth == 12,
-                        onClick = { onUpdateSettings(s.copy(quickAnalysisDepth = 12, deepAnalysisDepth = 18)) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    listOf(1500L to "1.5 ث", 2000L to "2 ث", 3000L to "3 ث").forEach { (ms, label) ->
+                        SettingOptionButton(
+                            label = label,
+                            selected = s.quickAnalysisTimeMs == ms,
+                            onClick = { onUpdateSettings(s.copy(quickAnalysisTimeMs = ms)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "مدة وعمق التحليل العميق (Deep Analysis)",
+                    color = ChessXTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        Triple(4000L, 16, "4 ث / د16"),
+                        Triple(6000L, 18, "6 ث / د18"),
+                        Triple(9000L, 20, "9 ث / د20")
+                    ).forEach { (ms, depth, label) ->
+                        SettingOptionButton(
+                            label = label,
+                            selected = s.deepAnalysisTimeMs == ms && s.deepAnalysisDepth == depth,
+                            onClick = {
+                                onUpdateSettings(
+                                    s.copy(deepAnalysisTimeMs = ms, deepAnalysisDepth = depth)
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -194,6 +215,6 @@ private fun SettingOptionButton(
             contentColor = if (selected) ChessXGold else ChessXTextPrimary
         )
     ) {
-        Text(text = label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        Text(text = label, fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
 }

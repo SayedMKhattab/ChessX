@@ -1,7 +1,6 @@
 package com.chessx.app.engine
 
 import android.content.Context
-import com.chessx.app.chess.PieceColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,71 +17,19 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-
-sealed interface EngineStatus {
-    data object Idle : EngineStatus
-    data object Initializing : EngineStatus
-    data class Ready(val engineName: String) : EngineStatus
-    data class Analyzing(val engineName: String, val depth: Int) : EngineStatus
-    data class Error(val arabicMessage: String) : EngineStatus
-}
-
-data class EngineAnalysis(
-    val fen: String,
-    val sideToMove: PieceColor,
-    val depth: Int,
-    val isFinal: Boolean,
-    val bestMoveUci: String,
-    val scoreCpFromWhite: Int?,
-    val mateInFromWhite: Int?,
-    val pvLine: List<String>,
-    val secondBestMoveUci: String? = null,
-    val secondScoreCpFromWhite: Int? = null,
-    val secondMateInFromWhite: Int? = null
-) {
-    fun scoreCpFor(color: PieceColor): Int? {
-        val cp = scoreCpFromWhite ?: return null
-        return if (color == PieceColor.WHITE) cp else -cp
-    }
-
-    fun mateInFor(color: PieceColor): Int? {
-        val m = mateInFromWhite ?: return null
-        return if (color == PieceColor.WHITE) m else -m
-    }
-
-    fun formatEvaluationArabic(viewerColor: PieceColor): String {
-        val mate = mateInFor(viewerColor)
-        if (mate != null) {
-            return if (mate > 0) "مات في $mate" else "خطر مات في ${kotlin.math.abs(mate)}"
-        }
-        val cp = scoreCpFor(viewerColor) ?: return "0.00"
-        val pawns = cp / 100.0
-        val sign = if (pawns > 0) "+" else ""
-        return String.format(java.util.Locale.US, "%s%.2f", sign, pawns)
-    }
-}
 
 class StockfishEngine(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val commandMutex = Mutex()
-    private val searchGeneration = AtomicLong(0L)
+    private val ioMutex = Mutex()
     private val isStarted = AtomicBoolean(false)
 
     private var process: Process? = null
     private var writer: BufferedWriter? = null
     private var reader: BufferedReader? = null
 
-    private var engineName: String = "Stockfish"
     private var configuredThreads: Int = 2
     private var configuredHashMb: Int = 16
-
-    private var currentSearchFen: String = ""
-    private var currentSideToMove: PieceColor = PieceColor.WHITE
-    private var currentSearchToken: Long = 0L
-    private var latestPv1: UciInfoLine? = null
-    private var latestPv2: UciInfoLine? = null
 
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Idle)
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
@@ -90,13 +37,23 @@ class StockfishEngine(private val context: Context) {
     private val _analysis = MutableStateFlow<EngineAnalysis?>(null)
     val analysis: StateFlow<EngineAnalysis?> = _analysis.asStateFlow()
 
+    private val coordinator = UciSessionCoordinator(
+        transport = object : UciTransport {
+            override fun sendCommand(command: String) {
+                sendLineUnsafe(command)
+            }
+        },
+        onStatusChanged = { newStatus -> _status.value = newStatus },
+        onAnalysisChanged = { newAnalysis -> _analysis.value = newAnalysis }
+    )
+
     fun initialize(threads: Int = 2, hashMb: Int = 16) {
         configuredThreads = threads.coerceIn(1, 4)
         configuredHashMb = hashMb.coerceIn(8, 64)
         if (isStarted.get() && process?.isAlive == true) return
 
         scope.launch {
-            commandMutex.withLock {
+            ioMutex.withLock {
                 if (isStarted.get() && process?.isAlive == true) return@withLock
                 startProcessLocked()
             }
@@ -106,53 +63,51 @@ class StockfishEngine(private val context: Context) {
     fun updateOptions(threads: Int, hashMb: Int) {
         val safeThreads = threads.coerceIn(1, 4)
         val safeHash = hashMb.coerceIn(8, 64)
-        if (safeThreads == configuredThreads && safeHash == configuredHashMb) return
         configuredThreads = safeThreads
         configuredHashMb = safeHash
 
         scope.launch {
-            commandMutex.withLock {
+            ioMutex.withLock {
                 if (process?.isAlive == true) {
-                    sendLineLocked("stop")
-                    sendLineLocked("setoption name Threads value $configuredThreads")
-                    sendLineLocked("setoption name Hash value $configuredHashMb")
-                    sendLineLocked("isready")
+                    coordinator.updateOptions(safeThreads, safeHash)
                 }
             }
         }
     }
 
-    fun analyzePosition(fen: String, sideToMove: PieceColor, targetDepth: Int = 12) {
-        val token = searchGeneration.incrementAndGet()
+    fun analyzePosition(
+        fen: String,
+        mode: AnalysisMode = AnalysisMode.QUICK,
+        targetDepth: Int = 12,
+        moveTimeMs: Long = 2000L
+    ) {
         scope.launch {
-            commandMutex.withLock {
+            ioMutex.withLock {
                 if (process == null || process?.isAlive != true) {
                     startProcessLocked()
                 }
                 if (process?.isAlive != true) return@withLock
 
-                currentSearchToken = token
-                currentSearchFen = fen
-                currentSideToMove = sideToMove
-                latestPv1 = null
-                latestPv2 = null
-                _analysis.value = null
-                _status.value = EngineStatus.Analyzing(engineName, 0)
-
-                sendLineLocked("stop")
-                sendLineLocked("position fen $fen")
-                sendLineLocked("go depth ${targetDepth.coerceIn(6, 22)}")
+                val result = coordinator.requestAnalysis(
+                    fen = fen,
+                    mode = mode,
+                    targetDepth = targetDepth,
+                    moveTimeMs = moveTimeMs
+                )
+                if (result.isFailure) {
+                    _status.value = EngineStatus.Error(
+                        result.exceptionOrNull()?.message ?: "صيغة FEN غير صالحة للتحليل"
+                    )
+                }
             }
         }
     }
 
     fun stopAnalysis() {
-        searchGeneration.incrementAndGet()
         scope.launch {
-            commandMutex.withLock {
+            ioMutex.withLock {
                 if (process?.isAlive == true) {
-                    sendLineLocked("stop")
-                    _status.value = EngineStatus.Ready(engineName)
+                    coordinator.stopCurrentSearch()
                 }
             }
         }
@@ -162,25 +117,18 @@ class StockfishEngine(private val context: Context) {
         _analysis.value = null
     }
 
-    fun shutdown() {
-        searchGeneration.incrementAndGet()
-        isStarted.set(false)
-        try {
-            writer?.apply {
-                write("stop\n")
-                write("quit\n")
-                flush()
+    fun restartEngine() {
+        scope.launch {
+            ioMutex.withLock {
+                destroyProcessLocked()
+                startProcessLocked()
             }
-        } catch (_: Exception) {
         }
-        try {
-            process?.destroy()
-            process?.destroyForcibly()
-        } catch (_: Exception) {
-        }
-        process = null
-        writer = null
-        reader = null
+    }
+
+    fun shutdown() {
+        isStarted.set(false)
+        destroyProcessLocked()
         _status.value = EngineStatus.Idle
         scope.cancel()
     }
@@ -208,12 +156,7 @@ class StockfishEngine(private val context: Context) {
             isStarted.set(true)
 
             startReaderLoop(proc, reader!!)
-
-            sendLineLocked("uci")
-            sendLineLocked("setoption name Threads value $configuredThreads")
-            sendLineLocked("setoption name Hash value $configuredHashMb")
-            sendLineLocked("setoption name MultiPV value 2")
-            sendLineLocked("isready")
+            coordinator.startHandshake(configuredThreads, configuredHashMb)
         } catch (e: Exception) {
             isStarted.set(false)
             _status.value = EngineStatus.Error(
@@ -222,12 +165,32 @@ class StockfishEngine(private val context: Context) {
         }
     }
 
+    private fun destroyProcessLocked() {
+        isStarted.set(false)
+        try {
+            writer?.apply {
+                write("stop\n")
+                write("quit\n")
+                flush()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            process?.destroy()
+            process?.destroyForcibly()
+        } catch (_: Exception) {
+        }
+        process = null
+        writer = null
+        reader = null
+    }
+
     private fun startReaderLoop(proc: Process, procReader: BufferedReader) {
         scope.launch {
             try {
                 while (proc.isAlive) {
                     val line = procReader.readLine() ?: break
-                    handleUciLine(line)
+                    coordinator.handleLine(line)
                 }
             } catch (_: Exception) {
             } finally {
@@ -238,88 +201,7 @@ class StockfishEngine(private val context: Context) {
         }
     }
 
-    private fun handleUciLine(line: String) {
-        if (line.startsWith("id name ")) {
-            engineName = line.removePrefix("id name ").trim().ifEmpty { "Stockfish" }
-            return
-        }
-        if (line == "uciok" || line == "readyok") {
-            if (_status.value !is EngineStatus.Analyzing) {
-                _status.value = EngineStatus.Ready(engineName)
-            }
-            return
-        }
-
-        // Ignore stale output from superseded searches
-        val activeToken = searchGeneration.get()
-        if (currentSearchToken != activeToken) return
-
-        if (line.startsWith("info ")) {
-            val info = UciProtocolParser.parseInfoLine(line) ?: return
-            if (info.multiPv == 1) {
-                latestPv1 = info
-            } else if (info.multiPv == 2) {
-                latestPv2 = info
-            }
-            if (info.multiPv == 1 && info.depth >= 4) {
-                publishAnalysis(isFinal = false)
-                _status.value = EngineStatus.Analyzing(engineName, info.depth)
-            }
-            return
-        }
-
-        if (line.startsWith("bestmove ")) {
-            val parsed = UciProtocolParser.parseBestMove(line)
-            if (parsed != null) {
-                val bestUci = parsed.first
-                val pv1 = latestPv1
-                if (pv1 != null) {
-                    publishAnalysis(isFinal = true, overrideBestMove = bestUci)
-                } else {
-                    _analysis.value = EngineAnalysis(
-                        fen = currentSearchFen,
-                        sideToMove = currentSideToMove,
-                        depth = 1,
-                        isFinal = true,
-                        bestMoveUci = bestUci,
-                        scoreCpFromWhite = 0,
-                        mateInFromWhite = null,
-                        pvLine = listOf(bestUci)
-                    )
-                }
-            }
-            _status.value = EngineStatus.Ready(engineName)
-        }
-    }
-
-    private fun publishAnalysis(isFinal: Boolean, overrideBestMove: String? = null) {
-        val pv1 = latestPv1 ?: return
-        val pv2 = latestPv2
-        val bestMove = overrideBestMove ?: pv1.pvMoves.firstOrNull() ?: return
-
-        val sign = if (currentSideToMove == PieceColor.WHITE) 1 else -1
-        val cpWhite = pv1.scoreCp?.times(sign)
-        val mateWhite = pv1.mateIn?.times(sign)
-
-        val secondCpWhite = pv2?.scoreCp?.times(sign)
-        val secondMateWhite = pv2?.mateIn?.times(sign)
-
-        _analysis.value = EngineAnalysis(
-            fen = currentSearchFen,
-            sideToMove = currentSideToMove,
-            depth = pv1.depth,
-            isFinal = isFinal,
-            bestMoveUci = bestMove,
-            scoreCpFromWhite = cpWhite,
-            mateInFromWhite = mateWhite,
-            pvLine = pv1.pvMoves,
-            secondBestMoveUci = pv2?.pvMoves?.firstOrNull(),
-            secondScoreCpFromWhite = secondCpWhite,
-            secondMateInFromWhite = secondMateWhite
-        )
-    }
-
-    private fun sendLineLocked(cmd: String) {
+    private fun sendLineUnsafe(cmd: String) {
         try {
             writer?.apply {
                 write(cmd)

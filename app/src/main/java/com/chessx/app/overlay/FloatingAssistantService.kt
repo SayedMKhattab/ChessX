@@ -560,7 +560,9 @@ class FloatingAssistantService : Service() {
 
     private fun renderUiState(state: ChessUiState) {
         val boardView = chessBoardView ?: return
-        val bestMove = if (state.settings.showBestMoveArrow && state.board.sideToMove == state.playerColor) {
+        val showArrow = state.settings.showBestMoveArrow &&
+            (state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW || state.board.sideToMove == state.playerColor)
+        val bestMove = if (showArrow) {
             state.analysis?.let { Move.fromUci(it.bestMoveUci) }
         } else {
             null
@@ -584,12 +586,18 @@ class FloatingAssistantService : Service() {
 
         turnBadgeText?.text = when {
             state.gameResult.isTerminal -> state.gameResult.arabicDescription
+            state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW -> "مراجعة: ${state.board.sideToMove.arabicName}"
             state.board.sideToMove == state.playerColor -> "دورك الآن (${state.playerColor.arabicName})"
             else -> "دور الخصم (${state.board.sideToMove.arabicName})"
         }
 
-        val depthLabel = state.analysis?.depth?.let { " · عمق $it" } ?: ""
-        evalBadgeText?.text = state.analysis?.formatEvaluationArabic(state.playerColor)?.plus(depthLabel)
+        val viewerColor = if (state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW) {
+            state.board.sideToMove
+        } else {
+            state.playerColor
+        }
+        val depthLabel = state.analysis?.let { " · د${it.depth} (${it.recommendationStatus.arabicLabel})" } ?: ""
+        evalBadgeText?.text = state.analysis?.formatEvaluationArabic(viewerColor)?.plus(depthLabel)
             ?: when (state.engineStatus) {
                 is EngineStatus.Initializing -> "تجهيز المحرك..."
                 is EngineStatus.Analyzing -> "يحلل..."
@@ -617,7 +625,7 @@ class FloatingAssistantService : Service() {
                 coachReplyText?.text = ""
                 coachPlanText?.text = ""
             }
-            state.board.sideToMove != state.playerColor -> {
+            state.analysisMode != com.chessx.app.engine.AnalysisMode.REVIEW && state.board.sideToMove != state.playerColor -> {
                 bestMoveHeaderText?.text = "في انتظار نقلة الخصم"
                 coachBestMoveText?.text = "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). حرّك نقلة الخصم على الرقعة لبدء التحليل."
                 coachWhyText?.text = ""
@@ -626,12 +634,17 @@ class FloatingAssistantService : Service() {
                 coachPlanText?.text = ""
             }
             advice != null -> {
-                bestMoveHeaderText?.text = "1. أفضل نقلة ليك: ${advice.bestMoveSan}"
-                coachBestMoveText?.text = advice.bestMoveText
-                coachWhyText?.text = "2. ليه النقلة دي أفضل؟ ${advice.whyBetterText}"
-                coachThreatText?.text = "3. إيه التهديد اللي بتواجهه؟ ${advice.threatText}"
-                coachReplyText?.text = "4. إيه رد الخصم المتوقع؟ ${advice.expectedReplyText}"
-                coachPlanText?.text = "5. إيه خطتك بعد النقلة؟ ${advice.followUpPlanText}"
+                val candSummary = advice.candidateMoves.joinToString(" | ") { "${it.rank}.${it.san}(${it.evaluationLabel})" }
+                bestMoveHeaderText?.text = "أفضل نقلة: ${advice.bestMoveSan} · ${advice.status.arabicLabel}"
+                coachBestMoveText?.text = "${advice.bestMoveText}${if (!advice.changeReason.isNullOrBlank()) "\n${advice.changeReason}" else ""}"
+                coachWhyText?.text = "لماذا؟ ${advice.whyBetterText}\nأفضل 3 بدائل: $candSummary"
+                coachThreatText?.text = if (advice.tacticalWarnings.isNotEmpty()) {
+                    "تحذيرات الأمان: ${advice.tacticalWarnings.joinToString(" • ")}"
+                } else {
+                    "الأمان التكتيكي: ${advice.threatText}"
+                }
+                coachReplyText?.text = "رد الخصم المتوقع: ${advice.opponentReplySan ?: "—"} — ${advice.opponentReplyWhyStrong}"
+                coachPlanText?.text = "نقلتي التالية: ${advice.myNextMoveSan ?: "—"} · ${advice.followUpPlanText}\nالخطة: ${advice.longTermPlanText}"
             }
             state.engineStatus is EngineStatus.Error -> {
                 bestMoveHeaderText?.text = "تعذّر تشغيل Stockfish"
@@ -643,7 +656,7 @@ class FloatingAssistantService : Service() {
             }
             else -> {
                 bestMoveHeaderText?.text = "جاري تحليل الموقف عبر Stockfish..."
-                coachBestMoveText?.text = "تظهر التوصية المبدئية فور وصول المحرك لأول عمق قابل للاستخدام."
+                coachBestMoveText?.text = "تظهر التوصية المبدئية فور وصول المحرك لأول عمق مستقر."
                 coachWhyText?.text = ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""

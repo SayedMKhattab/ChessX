@@ -11,6 +11,7 @@ import com.chessx.app.chess.PieceType
 import com.chessx.app.chess.Square
 import com.chessx.app.coach.ArabicChessCoach
 import com.chessx.app.coach.CoachingAdvice
+import com.chessx.app.engine.AnalysisMode
 import com.chessx.app.engine.EngineAnalysis
 import com.chessx.app.engine.EngineStatus
 import com.chessx.app.engine.StockfishEngine
@@ -24,15 +25,21 @@ import kotlinx.coroutines.launch
 
 data class ChessUiState(
     val board: BoardState,
+    val positionId: String,
     val playerColor: PieceColor,
+    val analysisMode: AnalysisMode,
     val gameResult: GameResult,
     val isInCheck: Boolean,
     val moveHistory: List<ExecutedMove>,
+    val activeMoveHistory: List<ExecutedMove>,
+    val currentMoveIndex: Int,
+    val totalMovesCount: Int,
     val lastMove: Move?,
     val selectedSquare: Square?,
     val legalDestinations: List<Square>,
     val pendingPromotion: Pair<Square, Square>?,
     val canUndo: Boolean,
+    val canStepForward: Boolean,
     val isFloatingRunning: Boolean,
     val isFloatingExpanded: Boolean,
     val engineStatus: EngineStatus,
@@ -54,7 +61,9 @@ class ChessXController(context: Context) {
 
     private var currentSettings = settingsRepo.load()
     private val game = ChessGame(initialPlayerColor = currentSettings.playerColor)
+    private var cachedHistoryEntries = historyRepo.loadAll()
 
+    private var currentMode: AnalysisMode = AnalysisMode.QUICK
     private var selectedSquare: Square? = null
     private var legalDestinations: List<Square> = emptyList()
     private var pendingPromotion: Pair<Square, Square>? = null
@@ -78,23 +87,33 @@ class ChessXController(context: Context) {
 
         scope.launch {
             engine.analysis.collect { analysis ->
-                val advice = if (analysis != null && analysis.fen == game.exportFen()) {
-                    ArabicChessCoach.buildAdvice(game.currentState, game.playerColor, analysis)
+                val exactFen = game.exportFen()
+                val allowAnySide = currentMode == AnalysisMode.REVIEW
+                val validAnalysis = analysis?.takeIf { it.positionId == exactFen }
+                val advice = if (validAnalysis != null) {
+                    ArabicChessCoach.buildAdvice(
+                        board = game.currentState,
+                        userColor = game.playerColor,
+                        analysis = validAnalysis,
+                        allowAnySideForReview = allowAnySide
+                    )
                 } else {
                     null
                 }
-                if (analysis != null && analysis.isFinal && advice != null) {
+
+                if (validAnalysis != null && validAnalysis.isFinal && advice != null) {
                     historyRepo.addEntry(
                         AnalysisHistoryEntry(
                             id = "${System.currentTimeMillis()}_${advice.bestMoveUci}",
                             timestampMillis = System.currentTimeMillis(),
-                            playerColor = game.playerColor,
-                            fen = game.exportFen(),
+                            playerColor = game.currentState.sideToMove,
+                            fen = exactFen,
                             bestMoveSan = advice.bestMoveSan,
                             evaluationLabel = advice.evaluationLabel,
                             summary = advice.whyBetterText
                         )
                     )
+                    cachedHistoryEntries = historyRepo.loadAll()
                 }
                 _uiState.value = buildUiState(adviceOverride = advice)
             }
@@ -107,7 +126,6 @@ class ChessXController(context: Context) {
             return
         }
 
-        pendingPromotion = null
         val currentSel = selectedSquare
         if (currentSel != null && square in legalDestinations) {
             if (game.requiresPromotion(currentSel, square)) {
@@ -119,6 +137,7 @@ class ChessXController(context: Context) {
             return
         }
 
+        pendingPromotion = null
         val piece = game.currentState.pieceAt(square)
         if (piece != null && piece.color == game.currentState.sideToMove) {
             selectedSquare = square
@@ -146,9 +165,11 @@ class ChessXController(context: Context) {
         val result = game.makeMove(move)
         selectedSquare = null
         legalDestinations = emptyList()
+        pendingPromotion = null
         if (result.isSuccess) {
-            refreshState()
-            triggerAnalysisIfUserTurn(deep = false)
+            engine.clearAnalysis()
+            refreshState(feedback = null)
+            triggerAnalysisForCurrentState()
         } else {
             setFeedback(result.exceptionOrNull()?.message ?: "نقلة غير صالحة")
         }
@@ -159,22 +180,68 @@ class ChessXController(context: Context) {
             selectedSquare = null
             legalDestinations = emptyList()
             pendingPromotion = null
+            engine.stopAnalysis()
             engine.clearAnalysis()
-            refreshState()
-            triggerAnalysisIfUserTurn(deep = false)
+            refreshState(feedback = null)
+            triggerAnalysisForCurrentState()
         }
+    }
+
+    fun stepReviewBackward() {
+        if (game.stepBackward()) {
+            currentMode = AnalysisMode.REVIEW
+            clearSelectionAndReanalyze()
+        }
+    }
+
+    fun stepReviewForward() {
+        if (game.stepForward()) {
+            currentMode = AnalysisMode.REVIEW
+            clearSelectionAndReanalyze()
+        }
+    }
+
+    fun goToReviewIndex(index: Int) {
+        if (game.goToMoveIndex(index)) {
+            currentMode = AnalysisMode.REVIEW
+            clearSelectionAndReanalyze()
+        }
+    }
+
+    private fun clearSelectionAndReanalyze() {
+        selectedSquare = null
+        legalDestinations = emptyList()
+        pendingPromotion = null
+        engine.stopAnalysis()
+        engine.clearAnalysis()
+        refreshState(feedback = null)
+        triggerAnalysisForCurrentState()
+    }
+
+    fun setAnalysisMode(mode: AnalysisMode) {
+        if (currentMode == mode) {
+            triggerAnalysisForCurrentState()
+            return
+        }
+        currentMode = mode
+        engine.stopAnalysis()
+        engine.clearAnalysis()
+        refreshState(feedback = "وضع التحليل: ${mode.arabicName}")
+        triggerAnalysisForCurrentState()
     }
 
     fun startNewGame(color: PieceColor) {
         currentSettings = currentSettings.copy(playerColor = color)
         settingsRepo.save(currentSettings)
+        currentMode = AnalysisMode.QUICK
         game.startNewGame(color)
         selectedSquare = null
         legalDestinations = emptyList()
         pendingPromotion = null
+        engine.stopAnalysis()
         engine.clearAnalysis()
         refreshState(feedback = "بدأت مباراة جديدة — تلعب بقطع ${color.arabicName}")
-        triggerAnalysisIfUserTurn(deep = false)
+        triggerAnalysisForCurrentState()
     }
 
     fun restartGame() {
@@ -182,9 +249,10 @@ class ChessXController(context: Context) {
         selectedSquare = null
         legalDestinations = emptyList()
         pendingPromotion = null
+        engine.stopAnalysis()
         engine.clearAnalysis()
         refreshState(feedback = "تمت إعادة الرقعة لنقطة البداية")
-        triggerAnalysisIfUserTurn(deep = false)
+        triggerAnalysisForCurrentState()
     }
 
     fun setPlayerColor(color: PieceColor) {
@@ -193,9 +261,11 @@ class ChessXController(context: Context) {
         game.setPlayerColor(color)
         selectedSquare = null
         legalDestinations = emptyList()
+        pendingPromotion = null
+        engine.stopAnalysis()
         engine.clearAnalysis()
         refreshState(feedback = "تم تحديد لونك: ${color.arabicName}")
-        triggerAnalysisIfUserTurn(deep = false)
+        triggerAnalysisForCurrentState()
     }
 
     fun importFenOrPgn(rawInput: String): Boolean {
@@ -205,26 +275,29 @@ class ChessXController(context: Context) {
             return false
         }
 
-        // Heuristic: FEN contains '/' separators in board section; PGN otherwise
         val fenResult = game.importFen(trimmed)
         if (fenResult.isSuccess) {
+            currentMode = AnalysisMode.REVIEW
             selectedSquare = null
             legalDestinations = emptyList()
             pendingPromotion = null
+            engine.stopAnalysis()
             engine.clearAnalysis()
-            refreshState(feedback = "تم استيراد الوضعية (FEN) بنجاح")
-            triggerAnalysisIfUserTurn(deep = false)
+            refreshState(feedback = "تم استيراد الوضعية (FEN) في وضع المراجعة")
+            triggerAnalysisForCurrentState()
             return true
         }
 
         val pgnResult = game.importPgn(trimmed)
         if (pgnResult.isSuccess) {
+            currentMode = AnalysisMode.REVIEW
             selectedSquare = null
             legalDestinations = emptyList()
             pendingPromotion = null
+            engine.stopAnalysis()
             engine.clearAnalysis()
-            refreshState(feedback = "تم استيراد الدور (PGN) بنجاح (${game.moveHistory.size} نقلة)")
-            triggerAnalysisIfUserTurn(deep = false)
+            refreshState(feedback = "تم استيراد الدور (${game.totalMovesCount} نقلة) — يمكنك التنقل بين النقلات")
+            triggerAnalysisForCurrentState()
             return true
         }
 
@@ -237,31 +310,54 @@ class ChessXController(context: Context) {
 
     fun exportCurrentFen(): String = game.exportFen()
 
+    fun exportCurrentPgn(): String = game.exportPgn()
+
     fun requestDeeperAnalysis() {
         if (game.gameResult().isTerminal) {
             setFeedback("المباراة انتهت بالفعل")
             return
         }
-        if (game.currentState.sideToMove != game.playerColor) {
-            setFeedback("التحليل متاح فقط عند دورك (${game.playerColor.arabicName})")
+        if (currentMode != AnalysisMode.REVIEW && game.currentState.sideToMove != game.playerColor) {
+            setFeedback("التحليل في وضع التدريب متاح عند دورك (${game.playerColor.arabicName}) — أو اختر وضع مراجعة الوضعية")
             return
         }
-        triggerAnalysisIfUserTurn(deep = true)
+        currentMode = AnalysisMode.DEEP
+        triggerAnalysisForCurrentState()
     }
 
     fun triggerAnalysisIfUserTurn(deep: Boolean = false) {
+        if (deep) {
+            currentMode = AnalysisMode.DEEP
+        }
+        triggerAnalysisForCurrentState()
+    }
+
+    fun triggerAnalysisForCurrentState() {
         if (game.gameResult().isTerminal) {
             engine.stopAnalysis()
             return
         }
-        if (game.currentState.sideToMove != game.playerColor) {
+
+        val allowAnySide = currentMode == AnalysisMode.REVIEW
+        if (!allowAnySide && game.currentState.sideToMove != game.playerColor) {
             engine.stopAnalysis()
             engine.clearAnalysis()
             refreshState()
             return
         }
-        val depth = if (deep) currentSettings.deepAnalysisDepth else currentSettings.quickAnalysisDepth
-        engine.analyzePosition(game.exportFen(), game.currentState.sideToMove, depth)
+
+        val (depth, timeMs) = when (currentMode) {
+            AnalysisMode.QUICK -> currentSettings.quickAnalysisDepth to currentSettings.quickAnalysisTimeMs
+            AnalysisMode.DEEP -> currentSettings.deepAnalysisDepth to currentSettings.deepAnalysisTimeMs
+            AnalysisMode.REVIEW -> currentSettings.deepAnalysisDepth to currentSettings.deepAnalysisTimeMs
+        }
+
+        engine.analyzePosition(
+            fen = game.exportFen(),
+            mode = currentMode,
+            targetDepth = depth,
+            moveTimeMs = timeMs
+        )
     }
 
     fun updateSettings(newSettings: UserSettings) {
@@ -273,15 +369,13 @@ class ChessXController(context: Context) {
     }
 
     fun retryEngineInit() {
-        engine.initialize(
-            threads = currentSettings.stockfishThreads,
-            hashMb = currentSettings.stockfishHashMb
-        )
+        engine.restartEngine()
         refreshState()
     }
 
     fun clearAnalysisHistory() {
         historyRepo.clearAll()
+        cachedHistoryEntries = emptyList()
         refreshState(feedback = "تم مسح سجل التحليلات")
     }
 
@@ -295,7 +389,7 @@ class ChessXController(context: Context) {
         isFloatingExpanded = expanded
         refreshState()
         if (running && expanded) {
-            triggerAnalysisIfUserTurn(deep = false)
+            triggerAnalysisForCurrentState()
         }
     }
 
@@ -315,28 +409,41 @@ class ChessXController(context: Context) {
         feedback: String? = null,
         adviceOverride: CoachingAdvice? = null
     ): ChessUiState {
-        val currentAnalysis = engine.analysis.value?.takeIf { it.fen == game.exportFen() }
+        val exactFen = game.exportFen()
+        val currentAnalysis = engine.analysis.value?.takeIf { it.positionId == exactFen }
+        val allowAnySide = currentMode == AnalysisMode.REVIEW
         val resolvedAdvice = adviceOverride ?: currentAnalysis?.let {
-            ArabicChessCoach.buildAdvice(game.currentState, game.playerColor, it)
+            ArabicChessCoach.buildAdvice(
+                board = game.currentState,
+                userColor = game.playerColor,
+                analysis = it,
+                allowAnySideForReview = allowAnySide
+            )
         }
         return ChessUiState(
             board = game.currentState,
+            positionId = exactFen,
             playerColor = game.playerColor,
+            analysisMode = currentMode,
             gameResult = game.gameResult(),
             isInCheck = game.isInCheck(),
             moveHistory = game.moveHistory,
+            activeMoveHistory = game.activeMoveHistory,
+            currentMoveIndex = game.currentMoveIndex,
+            totalMovesCount = game.totalMovesCount,
             lastMove = game.lastMove?.move,
             selectedSquare = selectedSquare,
             legalDestinations = legalDestinations,
             pendingPromotion = pendingPromotion,
             canUndo = game.canUndo,
+            canStepForward = game.canStepForward,
             isFloatingRunning = isFloatingRunning,
             isFloatingExpanded = isFloatingExpanded,
             engineStatus = engine.status.value,
             analysis = currentAnalysis,
             advice = resolvedAdvice,
             settings = currentSettings,
-            historyEntries = historyRepo.loadAll(),
+            historyEntries = cachedHistoryEntries,
             feedbackMessage = feedback
         )
     }

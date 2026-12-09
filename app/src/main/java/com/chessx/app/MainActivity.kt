@@ -168,7 +168,11 @@ class MainActivity : ComponentActivity() {
                                     onCancelPromotion = { controller.cancelPromotion() },
                                     onUndo = { controller.undoMove() },
                                     onRestartWithColorPrompt = { showColorPickerDialog = true },
+                                    onSelectMode = { mode -> controller.setAnalysisMode(mode) },
                                     onRequestDeeper = { controller.requestDeeperAnalysis() },
+                                    onStepBackward = { controller.stepReviewBackward() },
+                                    onStepForward = { controller.stepReviewForward() },
+                                    onGoToMoveIndex = { idx -> controller.goToReviewIndex(idx) },
                                     onImportFenOrPgn = { raw -> controller.importFenOrPgn(raw) },
                                     onExportFen = { controller.exportCurrentFen() },
                                     onToggleColor = { color -> controller.setPlayerColor(color) }
