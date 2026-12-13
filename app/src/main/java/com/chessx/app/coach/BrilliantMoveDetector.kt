@@ -43,11 +43,10 @@ object BrilliantMoveDetector {
         val validPost = if (isCheckmateAfter || isStalemateAfter) null else postAnalysis?.takeIf { it.positionId == fenAfter }
 
         val minDepth = thresholds.minVerificationDepth.coerceAtLeast(8)
-        val preReady = validPre != null && validPre.isFinal && validPre.depth >= minDepth && validPre.bestCandidate != null
         val postReady = isCheckmateAfter || isStalemateAfter ||
             (validPost != null && validPost.isFinal && validPost.depth >= minDepth && validPost.bestCandidate != null)
 
-        if (!preReady || !postReady || validPre == null) {
+        if (validPre == null || !validPre.isFinal || validPre.depth < minDepth || validPre.bestCandidate == null || !postReady) {
             val depthSeen = minOf(validPre?.depth ?: 0, validPost?.depth ?: 0)
             return MoveEvaluationRecord(
                 id = "${fenBefore}_${validatedMove.toUci()}",
@@ -281,27 +280,27 @@ object BrilliantMoveDetector {
             }
         }
 
-        // Pattern B: Quiet Move Creating Unavoidable Threats
-        val isQuiet = !facts.isCapture && !facts.deliversCheck && playedMove.promotion == null
-        if (isQuiet && secondGapCp >= 145) {
-            val forcesMate = mateAfter != null && mateAfter in 1..6
-            if (forcesMate || (evalAfterCp >= 180 && verifiedPostPvSize >= 2)) {
-                return BrilliantReasonType.QUIET_UNAVOIDABLE_THREAT
-            }
-        }
-
-        // Pattern C: Exceptional Defensive Only-Move
+        // Pattern B: Exceptional Defensive Only-Move
         if (evalBeforeCp in -120..90 && altEvalCp != null && altEvalCp <= -150 && secondGapCp >= 165) {
             if (facts.userInCheck || facts.preventsPreviousThreat || facts.threatenedUserPiecesBefore.isNotEmpty()) {
                 return BrilliantReasonType.EXCEPTIONAL_DEFENSE
             }
         }
 
-        // Pattern D: Difficult Tactical Combination (multi-piece tactical theme + decisive gap over alternatives)
+        // Pattern C: Difficult Tactical Combination (multi-piece tactical theme + decisive gap over alternatives)
         val hasTacticalTheme = facts.createsFork || facts.createsPin || facts.createsDiscoveredAttack ||
             (facts.deliversCheck && secondGapCp >= 160)
         if (hasTacticalTheme && secondGapCp >= 135 && evalAfterCp >= 120 && verifiedPostPvSize >= 3) {
             return BrilliantReasonType.TACTICAL_COMBINATION
+        }
+
+        // Pattern D: Quiet Move Creating Unavoidable Threats
+        val isQuiet = !facts.isCapture && !facts.deliversCheck && playedMove.promotion == null
+        if (isQuiet && secondGapCp >= 145) {
+            val forcesMate = mateAfter != null && mateAfter in 1..6
+            if (forcesMate || (evalAfterCp >= 180 && verifiedPostPvSize >= 2)) {
+                return BrilliantReasonType.QUIET_UNAVOIDABLE_THREAT
+            }
         }
 
         // Pattern E: Major Positional Breakthrough (large margin, quiet deep line, non-routine)
