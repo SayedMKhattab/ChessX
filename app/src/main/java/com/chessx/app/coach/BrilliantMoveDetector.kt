@@ -403,6 +403,7 @@ object BrilliantMoveDetector {
 
         val lossPawns = String.format(Locale.US, "%.2f", cpLoss / 100.0)
         return when (classification) {
+            ChessXMoveClass.BRILLIANT -> "نقلة عبقرية ($san!!)."
             ChessXMoveClass.GREAT -> "نقلة رائعة ($san!): الخيار الوحيد أو الأبرز بفارق واضح عن البدائل ($evalAfterLabel)."
             ChessXMoveClass.BEST -> "أفضل نقلة ($san★): توافق توصية Stockfish وتحافظ على الموقف ($evalAfterLabel)."
             ChessXMoveClass.EXCELLENT -> "نقلة ممتازة ($san): تحافظ على توازن الموقف وتفقد هامشاً بسيطاً جداً ($lossPawns بيدق)."
