@@ -88,6 +88,7 @@ class FloatingAssistantService : Service() {
     private var lastBubbleY: Int? = null
     private var lastBoardX: Int? = null
     private var lastBoardY: Int? = null
+    private var lastRenderedCandidatesKey: String = ""
 
     private val overlayPrefs by lazy {
         getSharedPreferences("chessx_overlay_prefs", Context.MODE_PRIVATE)
@@ -645,6 +646,7 @@ class FloatingAssistantService : Service() {
 
         boardWindowView = root
         boardWindowParams = params
+        lastRenderedCandidatesKey = ""
         windowManager.addView(root, params)
         controller.setFloatingState(running = true, expanded = true)
         renderUiState(controller.uiState.value)
@@ -700,23 +702,26 @@ class FloatingAssistantService : Service() {
             showAllMoveMarks = state.settings.showAllMoveMarks
         )
 
-        promotionBar?.visibility = if (state.pendingPromotion != null) View.VISIBLE else View.GONE
+        setVisibilityIfChanged(promotionBar, if (state.pendingPromotion != null) View.VISIBLE else View.GONE)
         undoButton?.isEnabled = state.canUndo
         undoButton?.alpha = if (state.canUndo) 1f else 0.45f
-        colorSwitchButton?.text = "لوني: ${state.playerColor.arabicName}"
-        styleCycleButton?.text = "أسلوب: ${state.settings.playStyle.shortChipLabel}"
+        setTextIfChanged(colorSwitchButton, "لوني: ${state.playerColor.arabicName}")
+        setTextIfChanged(styleCycleButton, "أسلوب: ${state.settings.playStyle.shortChipLabel}")
 
         val hasBlunder = state.moveClassifications.values.any {
             it.classification == ChessXMoveClass.BLUNDER || it.classification == ChessXMoveClass.MISTAKE
         }
-        comebackButton?.visibility = if (hasBlunder) View.VISIBLE else View.GONE
+        setVisibilityIfChanged(comebackButton, if (hasBlunder) View.VISIBLE else View.GONE)
 
-        turnBadgeText?.text = when {
-            state.gameResult.isTerminal -> state.gameResult.arabicDescription
-            state.analysisMode == AnalysisMode.REVIEW -> "مراجعة: ${state.board.sideToMove.arabicName}"
-            state.board.sideToMove == state.playerColor -> "دورك الآن (${state.playerColor.arabicName})"
-            else -> "دور الخصم (${state.board.sideToMove.arabicName})"
-        }
+        setTextIfChanged(
+            turnBadgeText,
+            when {
+                state.gameResult.isTerminal -> state.gameResult.arabicDescription
+                state.analysisMode == AnalysisMode.REVIEW -> "مراجعة: ${state.board.sideToMove.arabicName}"
+                state.board.sideToMove == state.playerColor -> "دورك الآن (${state.playerColor.arabicName})"
+                else -> "دور الخصم (${state.board.sideToMove.arabicName})"
+            }
+        )
 
         val viewerColor = if (allowAnySide) {
             state.board.sideToMove
@@ -724,44 +729,45 @@ class FloatingAssistantService : Service() {
             state.playerColor
         }
         val depthLabel = state.analysis?.let { " · د${it.depth} (${it.recommendationStatus.arabicLabel})" } ?: ""
-        evalBadgeText?.text = state.analysis?.formatEvaluationArabic(viewerColor)?.plus(depthLabel)
-            ?: when (state.engineStatus) {
-                is EngineStatus.Initializing -> "تجهيز المحرك..."
-                is EngineStatus.Analyzing -> "يحلل..."
-                is EngineStatus.Error -> "خطأ محرك"
-                else -> "—"
-            }
+        setTextIfChanged(
+            evalBadgeText,
+            state.analysis?.formatEvaluationArabic(viewerColor)?.plus(depthLabel)
+                ?: when (state.engineStatus) {
+                    is EngineStatus.Initializing -> "تجهيز المحرك..."
+                    is EngineStatus.Analyzing -> "يحلل..."
+                    is EngineStatus.Error -> "خطأ محرك"
+                    else -> "—"
+                }
+        )
 
         val moveEval = state.currentMoveEvaluation
         if (!state.feedbackMessage.isNullOrBlank()) {
-            statusBannerText?.visibility = View.VISIBLE
+            setVisibilityIfChanged(statusBannerText, View.VISIBLE)
             statusBannerText?.setTextColor(Color.parseColor("#FBBF24"))
-            statusBannerText?.text = state.feedbackMessage
+            setTextIfChanged(statusBannerText, state.feedbackMessage)
         } else if (moveEval?.classification == ChessXMoveClass.BRILLIANT) {
-            statusBannerText?.visibility = View.VISIBLE
+            setVisibilityIfChanged(statusBannerText, View.VISIBLE)
             statusBannerText?.setTextColor(Color.parseColor("#22D3EE"))
-            statusBannerText?.text = "!! نقلة عبقرية (${moveEval.moveSan}) — ${moveEval.reasonType?.arabicTitle ?: "تكتيك دقيق"}"
+            setTextIfChanged(statusBannerText, "!! نقلة عبقرية (${moveEval.moveSan}) — ${moveEval.reasonType?.arabicTitle ?: "تكتيك دقيق"}")
         } else if (moveEval?.classification == ChessXMoveClass.BLUNDER) {
-            statusBannerText?.visibility = View.VISIBLE
+            setVisibilityIfChanged(statusBannerText, View.VISIBLE)
             statusBannerText?.setTextColor(Color.parseColor("#FCA5A5"))
             val actor = if (moveEval.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
-            statusBannerText?.text = "?? خطأ فادح من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}"
+            setTextIfChanged(statusBannerText, "?? خطأ فادح من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}")
         } else if (moveEval?.classification == ChessXMoveClass.MISTAKE) {
-            statusBannerText?.visibility = View.VISIBLE
+            setVisibilityIfChanged(statusBannerText, View.VISIBLE)
             statusBannerText?.setTextColor(Color.parseColor("#FDBA74"))
             val actor = if (moveEval.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
-            statusBannerText?.text = "? خطأ من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}"
+            setTextIfChanged(statusBannerText, "? خطأ من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}")
         } else if (state.engineStatus is EngineStatus.Error) {
-            statusBannerText?.visibility = View.VISIBLE
+            setVisibilityIfChanged(statusBannerText, View.VISIBLE)
             statusBannerText?.setTextColor(Color.parseColor("#FBBF24"))
-            statusBannerText?.text = state.engineStatus.arabicMessage
+            setTextIfChanged(statusBannerText, state.engineStatus.arabicMessage)
         } else {
-            statusBannerText?.visibility = View.GONE
+            setVisibilityIfChanged(statusBannerText, View.GONE)
         }
 
         val candidatesBox = coachCandidatesContainer
-        candidatesBox?.removeAllViews()
-
         val lastMoveSummary = moveEval?.let {
             val actorLabel = if (it.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
             "$actorLabel ${it.moveSan}: ${it.classification.symbol} ${it.classification.arabicLabel} (${it.evalBeforeLabel} ← ${it.evalAfterLabel})"
@@ -769,23 +775,34 @@ class FloatingAssistantService : Service() {
 
         when {
             state.gameResult.isTerminal -> {
-                bestMoveHeaderText?.text = state.gameResult.arabicDescription
-                coachBestMoveText?.text = lastMoveSummary ?: "اضغط على (إعادة) لبدء تدريب جديد."
-                coachStyleText?.visibility = View.GONE
-                coachWhyText?.text = moveEval?.whyExceptionalArabic ?: ""
-                coachThreatText?.text = ""
-                coachReplyText?.text = ""
-                coachPlanText?.text = ""
+                if (lastRenderedCandidatesKey.isNotEmpty()) {
+                    candidatesBox?.removeAllViews()
+                    lastRenderedCandidatesKey = ""
+                }
+                setTextIfChanged(bestMoveHeaderText, state.gameResult.arabicDescription)
+                setTextIfChanged(coachBestMoveText, lastMoveSummary ?: "اضغط على (إعادة) لبدء تدريب جديد.")
+                setVisibilityIfChanged(coachStyleText, View.GONE)
+                setTextIfChanged(coachWhyText, moveEval?.whyExceptionalArabic ?: "")
+                setTextIfChanged(coachThreatText, "")
+                setTextIfChanged(coachReplyText, "")
+                setTextIfChanged(coachPlanText, "")
             }
             !allowAnySide && state.board.sideToMove != state.playerColor -> {
-                bestMoveHeaderText?.text = lastMoveSummary ?: "في انتظار نقلة الخصم"
-                coachBestMoveText?.text = moveEval?.whyExceptionalArabic
-                    ?: "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). فعّل (تحليل دور الخصم) من الإعدادات لرؤية تحليل الخصم."
-                coachStyleText?.visibility = View.GONE
-                coachWhyText?.text = moveEval?.tacticalContinuationSan?.takeIf { it.isNotBlank() }?.let { "التفريعة: $it" } ?: ""
-                coachThreatText?.text = ""
-                coachReplyText?.text = ""
-                coachPlanText?.text = ""
+                if (lastRenderedCandidatesKey.isNotEmpty()) {
+                    candidatesBox?.removeAllViews()
+                    lastRenderedCandidatesKey = ""
+                }
+                setTextIfChanged(bestMoveHeaderText, lastMoveSummary ?: "في انتظار نقلة الخصم")
+                setTextIfChanged(
+                    coachBestMoveText,
+                    moveEval?.whyExceptionalArabic
+                        ?: "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). فعّل (تحليل دور الخصم) من الإعدادات لرؤية تحليل الخصم."
+                )
+                setVisibilityIfChanged(coachStyleText, View.GONE)
+                setTextIfChanged(coachWhyText, moveEval?.tacticalContinuationSan?.takeIf { it.isNotBlank() }?.let { "التفريعة: $it" } ?: "")
+                setTextIfChanged(coachThreatText, "")
+                setTextIfChanged(coachReplyText, "")
+                setTextIfChanged(coachPlanText, "")
             }
             advice != null -> {
                 val turnPrefix = if (advice.isOpponentTurn) {
@@ -794,19 +811,22 @@ class FloatingAssistantService : Service() {
                     "أفضل نقلة"
                 }
                 val recMark = "${advice.recommendedClassification.symbol} ${advice.recommendedClassification.arabicLabel}"
-                bestMoveHeaderText?.text = "$turnPrefix: ${advice.bestMoveSan} [$recMark] · ${advice.status.arabicLabel}"
+                setTextIfChanged(bestMoveHeaderText, "$turnPrefix: ${advice.bestMoveSan} [$recMark] · ${advice.status.arabicLabel}")
 
-                coachBestMoveText?.text = buildString {
-                    if (lastMoveSummary != null) {
-                        append(lastMoveSummary)
-                        append("\n")
+                setTextIfChanged(
+                    coachBestMoveText,
+                    buildString {
+                        if (lastMoveSummary != null) {
+                            append(lastMoveSummary)
+                            append("\n")
+                        }
+                        append(advice.bestMoveText)
+                        if (!advice.changeReason.isNullOrBlank()) {
+                            append("\n")
+                            append(advice.changeReason)
+                        }
                     }
-                    append(advice.bestMoveText)
-                    if (!advice.changeReason.isNullOrBlank()) {
-                        append("\n")
-                        append(advice.changeReason)
-                    }
-                }
+                )
 
                 val styleLines = buildList {
                     if (advice.styleAdviceText.isNotBlank()) {
@@ -817,23 +837,36 @@ class FloatingAssistantService : Service() {
                     }
                 }
                 if (styleLines.isNotEmpty()) {
-                    coachStyleText?.visibility = View.VISIBLE
-                    coachStyleText?.text = styleLines.joinToString("\n")
+                    setVisibilityIfChanged(coachStyleText, View.VISIBLE)
+                    setTextIfChanged(coachStyleText, styleLines.joinToString("\n"))
                 } else {
-                    coachStyleText?.visibility = View.GONE
+                    setVisibilityIfChanged(coachStyleText, View.GONE)
                 }
 
-                coachWhyText?.text = "لماذا؟ ${advice.whyBetterText}"
-                coachThreatText?.text = if (advice.tacticalWarnings.isNotEmpty()) {
-                    "تحذيرات الأمان: ${advice.tacticalWarnings.joinToString(" • ")}"
-                } else {
-                    "الأمان التكتيكي: ${advice.threatText}"
-                }
+                setTextIfChanged(coachWhyText, "لماذا؟ ${advice.whyBetterText}")
+                setTextIfChanged(
+                    coachThreatText,
+                    if (advice.tacticalWarnings.isNotEmpty()) {
+                        "تحذيرات الأمان: ${advice.tacticalWarnings.joinToString(" • ")}"
+                    } else {
+                        "الأمان التكتيكي: ${advice.threatText}"
+                    }
+                )
                 val replyPrefix = if (advice.isOpponentTurn) "ردك الأقوى المتوقع" else "رد الخصم المتوقع"
-                coachReplyText?.text = "$replyPrefix: ${advice.opponentReplySan ?: "—"} — ${advice.opponentReplyWhyStrong}"
-                coachPlanText?.text = "المتابعة: ${advice.myNextMoveSan ?: "—"} · ${advice.followUpPlanText}\nالخطة: ${advice.longTermPlanText}"
+                setTextIfChanged(coachReplyText, "$replyPrefix: ${advice.opponentReplySan ?: "—"} — ${advice.opponentReplyWhyStrong}")
+                setTextIfChanged(coachPlanText, "المتابعة: ${advice.myNextMoveSan ?: "—"} · ${advice.followUpPlanText}\nالخطة: ${advice.longTermPlanText}")
 
-                if (candidatesBox != null && advice.candidateMoves.isNotEmpty()) {
+                val nextCandKey = buildString {
+                    append(advice.positionId).append('|')
+                    append(primaryUci).append('|')
+                    append(advice.playStyle.name).append('|')
+                    advice.candidateMoves.forEach { c ->
+                        append(c.uci).append(':').append(c.classification.name).append(':').append(c.evaluationLabel).append(':').append(c.styleBadgeArabic.orEmpty()).append(';')
+                    }
+                }
+                if (candidatesBox != null && advice.candidateMoves.isNotEmpty() && nextCandKey != lastRenderedCandidatesKey) {
+                    lastRenderedCandidatesKey = nextCandKey
+                    candidatesBox.removeAllViews()
                     val sectionTitle = makeCoachLabel("#E2B94B", 11.5f, bold = true).apply {
                         text = "أفضل ${advice.candidateMoves.size} نقلات مرشحة (اضغط لرسم السهم):"
                         setPadding(0, dp(4), 0, dp(2))
@@ -924,26 +957,49 @@ class FloatingAssistantService : Service() {
                             }
                         )
                     }
+                } else if (candidatesBox != null && advice.candidateMoves.isEmpty() && lastRenderedCandidatesKey.isNotEmpty()) {
+                    lastRenderedCandidatesKey = ""
+                    candidatesBox.removeAllViews()
                 }
             }
             state.engineStatus is EngineStatus.Error -> {
-                bestMoveHeaderText?.text = "تعذّر تشغيل Stockfish"
-                coachBestMoveText?.text = state.engineStatus.arabicMessage
-                coachStyleText?.visibility = View.GONE
-                coachWhyText?.text = ""
-                coachThreatText?.text = ""
-                coachReplyText?.text = ""
-                coachPlanText?.text = ""
+                if (lastRenderedCandidatesKey.isNotEmpty()) {
+                    candidatesBox?.removeAllViews()
+                    lastRenderedCandidatesKey = ""
+                }
+                setTextIfChanged(bestMoveHeaderText, "تعذّر تشغيل Stockfish")
+                setTextIfChanged(coachBestMoveText, state.engineStatus.arabicMessage)
+                setVisibilityIfChanged(coachStyleText, View.GONE)
+                setTextIfChanged(coachWhyText, "")
+                setTextIfChanged(coachThreatText, "")
+                setTextIfChanged(coachReplyText, "")
+                setTextIfChanged(coachPlanText, "")
             }
             else -> {
-                bestMoveHeaderText?.text = "جاري تحليل الموقف عبر Stockfish..."
-                coachBestMoveText?.text = lastMoveSummary ?: "تظهر التوصية المبدئية فور وصول المحرك لأول عمق مستقر."
-                coachStyleText?.visibility = View.GONE
-                coachWhyText?.text = ""
-                coachThreatText?.text = ""
-                coachReplyText?.text = ""
-                coachPlanText?.text = ""
+                if (lastRenderedCandidatesKey.isNotEmpty()) {
+                    candidatesBox?.removeAllViews()
+                    lastRenderedCandidatesKey = ""
+                }
+                setTextIfChanged(bestMoveHeaderText, "جاري تحليل الموقف عبر Stockfish...")
+                setTextIfChanged(coachBestMoveText, lastMoveSummary ?: "تظهر التوصية المبدئية فور وصول المحرك لأول عمق مستقر.")
+                setVisibilityIfChanged(coachStyleText, View.GONE)
+                setTextIfChanged(coachWhyText, "")
+                setTextIfChanged(coachThreatText, "")
+                setTextIfChanged(coachReplyText, "")
+                setTextIfChanged(coachPlanText, "")
             }
+        }
+    }
+
+    private fun setTextIfChanged(view: TextView?, value: String) {
+        if (view != null && view.text?.toString() != value) {
+            view.text = value
+        }
+    }
+
+    private fun setVisibilityIfChanged(view: View?, targetVisibility: Int) {
+        if (view != null && view.visibility != targetVisibility) {
+            view.visibility = targetVisibility
         }
     }
 
@@ -989,6 +1045,7 @@ class FloatingAssistantService : Service() {
         boardWindowView = null
         boardWindowParams = null
         chessBoardView = null
+        lastRenderedCandidatesKey = ""
     }
 
     private fun makeHeaderActionButton(

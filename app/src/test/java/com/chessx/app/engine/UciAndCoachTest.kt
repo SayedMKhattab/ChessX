@@ -319,4 +319,44 @@ class UciAndCoachTest {
         assertTrue(fastAdvice.styleAdviceText.isNotBlank())
         assertTrue(brilliantHuntAdvice.styleAdviceText.isNotBlank())
     }
+
+    @Test
+    fun coordinatorPreventsDuplicateSameDepthEmissionsAndSameFenNullBlink() {
+        val transport = FakeTransport()
+        val emissions = mutableListOf<EngineAnalysis?>()
+        val coordinator = UciSessionCoordinator(
+            transport = transport,
+            onStatusChanged = {},
+            onAnalysisChanged = { emissions.add(it) }
+        )
+
+        coordinator.startHandshake(4, 64, multiPv = 3)
+        coordinator.handleLine("uciok")
+        coordinator.handleLine("readyok")
+
+        val fen = FenParser.STANDARD_FEN
+        assertTrue(coordinator.requestAnalysis(fen, AnalysisMode.QUICK, 16, 3000).isSuccess)
+        emissions.clear()
+
+        // First publish at depth 6
+        coordinator.handleLine("info depth 6 multipv 1 score cp 30 nodes 5000 pv e2e4 e7e5")
+        assertEquals(1, emissions.size)
+
+        // Repeated PV1 line at SAME depth 6 must NOT spam a duplicate emission
+        coordinator.handleLine("info depth 6 multipv 1 score cp 32 nodes 5500 pv e2e4 e7e5")
+        assertEquals(1, emissions.size)
+
+        // Single incomplete PV2 line must NOT flicker before batch completes
+        coordinator.handleLine("info depth 6 multipv 2 score cp 20 nodes 5600 pv d2d4 d7d5")
+        assertEquals(1, emissions.size)
+
+        // Completing the full MultiPV=3 batch at depth 6 publishes cleanly once
+        coordinator.handleLine("info depth 6 multipv 3 score cp 15 nodes 5700 pv g1f3 d7d5")
+        assertEquals(2, emissions.size)
+        assertEquals(3, emissions.last()!!.candidates.size)
+
+        // Re-requesting the exact same FEN (e.g. deeper search) must NOT emit null that blanks arrows
+        assertTrue(coordinator.requestAnalysis(fen, AnalysisMode.DEEP, 22, 8000).isSuccess)
+        assertTrue(emissions.none { it == null })
+    }
 }

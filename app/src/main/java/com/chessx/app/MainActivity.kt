@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -53,6 +53,7 @@ import com.chessx.app.ui.screens.BoardScreen
 import com.chessx.app.ui.screens.BrilliantMovesScreen
 import com.chessx.app.ui.screens.HistoryAndGuideScreen
 import com.chessx.app.ui.screens.HomeScreen
+import com.chessx.app.ui.screens.PuzzlesScreen
 import com.chessx.app.ui.screens.SettingsScreen
 import com.chessx.app.ui.theme.ChessXBg
 import com.chessx.app.ui.theme.ChessXGold
@@ -128,15 +129,15 @@ class MainActivity : ComponentActivity() {
                                 NavigationBarItem(
                                     selected = selectedTab == 2,
                                     onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                                    label = { Text("العبقرية") },
+                                    icon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                                    label = { Text("الألغاز") },
                                     colors = navColors
                                 )
                                 NavigationBarItem(
                                     selected = selectedTab == 3,
                                     onClick = { selectedTab = 3 },
-                                    icon = { Icon(Icons.Default.History, contentDescription = null) },
-                                    label = { Text("السجل") },
+                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                    label = { Text("العبقرية") },
                                     colors = navColors
                                 )
                                 NavigationBarItem(
@@ -168,7 +169,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenPracticeBoard = {
                                         selectedTab = 1
                                         controller.triggerAnalysisIfUserTurn(deep = false)
-                                    }
+                                    },
+                                    onOpenPuzzles = { selectedTab = 2 },
+                                    onOpenHistory = { selectedTab = 5 }
                                 )
                                 1 -> BoardScreen(
                                     state = uiState,
@@ -188,12 +191,27 @@ class MainActivity : ComponentActivity() {
                                     onVerifyLastMove = { controller.verifyLastMoveWithStockfish() },
                                     onReplayCombination = { rec -> controller.replayCombination(rec) },
                                     onStopReplay = { controller.stopCombinationReplay() },
-                                    onOpenBrilliantMoves = { selectedTab = 2 },
+                                    onOpenBrilliantMoves = { selectedTab = 3 },
                                     onImportFenOrPgn = { raw -> controller.importFenOrPgn(raw) },
                                     onExportFen = { controller.exportCurrentFen() },
                                     onToggleColor = { color -> controller.setPlayerColor(color) }
                                 )
-                                2 -> BrilliantMovesScreen(
+                                2 -> PuzzlesScreen(
+                                    state = uiState,
+                                    onStartPuzzle = { p -> controller.startPuzzle(p) },
+                                    onNextPuzzle = { controller.startNextPuzzle() },
+                                    onResetPuzzle = { controller.resetActivePuzzle() },
+                                    onTapPuzzleSquare = { sq -> controller.tapPuzzleSquare(sq) },
+                                    onConfirmPromotion = { type -> controller.confirmPuzzlePromotion(type) },
+                                    onCancelPromotion = { controller.cancelPuzzlePromotion() },
+                                    onShowHint = { controller.showPuzzleHint() },
+                                    onRevealSolution = { controller.revealPuzzleSolution() },
+                                    onCreatePuzzle = { title, fen, sol, theme, hint, diff ->
+                                        controller.createCustomPuzzle(title, fen, sol, theme, hint, diff)
+                                    },
+                                    onDeleteCustomPuzzle = { id -> controller.deleteCustomPuzzle(id) }
+                                )
+                                3 -> BrilliantMovesScreen(
                                     state = uiState,
                                     onAnalyzePgn = { raw -> controller.analyzePgnForBrilliantMoves(raw) },
                                     onAnalyzeCurrentGame = { controller.analyzeCurrentGameForBrilliantMoves() },
@@ -208,17 +226,17 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onClearSavedBrilliantMoves = { controller.clearSavedBrilliantMoves() }
                                 )
-                                3 -> HistoryAndGuideScreen(
+                                4 -> SettingsScreen(
+                                    state = uiState,
+                                    onUpdateSettings = { updated -> controller.updateSettings(updated) }
+                                )
+                                5 -> HistoryAndGuideScreen(
                                     state = uiState,
                                     onLoadHistoryEntry = { entry ->
                                         controller.loadHistoryEntry(entry)
                                         selectedTab = 1
                                     },
                                     onClearHistory = { controller.clearAnalysisHistory() }
-                                )
-                                4 -> SettingsScreen(
-                                    state = uiState,
-                                    onUpdateSettings = { updated -> controller.updateSettings(updated) }
                                 )
                             }
                         }

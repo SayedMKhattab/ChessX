@@ -4,10 +4,13 @@ import android.content.Context
 import com.chessx.app.chess.BoardState
 import com.chessx.app.chess.ChessGame
 import com.chessx.app.chess.ExecutedMove
+import com.chessx.app.chess.FenParser
 import com.chessx.app.chess.GameResult
 import com.chessx.app.chess.Move
+import com.chessx.app.chess.MoveGenerator
 import com.chessx.app.chess.PieceColor
 import com.chessx.app.chess.PieceType
+import com.chessx.app.chess.SanFormatter
 import com.chessx.app.chess.Square
 import com.chessx.app.coach.ArabicChessCoach
 import com.chessx.app.coach.BrilliantMoveDetector
@@ -66,7 +69,21 @@ data class ChessUiState(
     val pgnReviewReport: PgnReviewReport?,
     val isReplayingCombination: Boolean,
     val selectedCandidateUci: String?,
-    val feedbackMessage: String?
+    val feedbackMessage: String?,
+    // Chess Puzzles state
+    val puzzles: List<ChessPuzzle>,
+    val activePuzzle: ChessPuzzle?,
+    val puzzleBoard: BoardState,
+    val puzzleStepIndex: Int,
+    val puzzleStatus: PuzzleSolveStatus,
+    val puzzleFeedback: String?,
+    val puzzleSelectedSquare: Square?,
+    val puzzleLegalDestinations: List<Square>,
+    val puzzleLastMove: Move?,
+    val puzzleHintVisible: Boolean,
+    val puzzlePendingPromotion: Pair<Square, Square>?,
+    val puzzleSolvedCount: Int,
+    val puzzleStreak: Int
 )
 
 class ChessXController(context: Context) {
@@ -77,12 +94,30 @@ class ChessXController(context: Context) {
     val settingsRepo = SettingsRepository(appContext)
     val historyRepo = AnalysisHistoryRepository(appContext)
     val brilliantRepo = BrilliantMovesRepository(appContext)
+    val puzzleRepo = PuzzleRepository(appContext)
     val engine = StockfishEngine(appContext)
 
     private var currentSettings = settingsRepo.load()
     private val game = ChessGame(initialPlayerColor = currentSettings.playerColor)
     private var cachedHistoryEntries = historyRepo.loadAll()
     private var cachedBrilliantMoves = brilliantRepo.loadAll()
+    private var cachedPuzzles: List<ChessPuzzle> = puzzleRepo.loadAllPuzzles()
+    private var activePuzzle: ChessPuzzle? = cachedPuzzles.firstOrNull()
+    private var puzzleBoard: BoardState = activePuzzle?.let {
+        FenParser.parse(it.fen).getOrNull()
+    } ?: BoardState.standard()
+    private var puzzleStepIndex: Int = 0
+    private var puzzleStatus: PuzzleSolveStatus = if (activePuzzle != null) PuzzleSolveStatus.SOLVING else PuzzleSolveStatus.IDLE
+    private var puzzleFeedback: String? = activePuzzle?.let {
+        "دور ${it.sideToMove.arabicName} — ابحث عن أفضل نقلة للحل!"
+    }
+    private var puzzleSelectedSquare: Square? = null
+    private var puzzleLegalDestinations: List<Square> = emptyList()
+    private var puzzleLastMove: Move? = null
+    private var puzzleHintVisible: Boolean = false
+    private var puzzlePendingPromotion: Pair<Square, Square>? = null
+    private var puzzleStreak: Int = puzzleRepo.loadStreak()
+    private var puzzleReplyJob: Job? = null
 
     private val analysisCache = ConcurrentHashMap<String, EngineAnalysis>()
     private val moveEvaluationsByKey = ConcurrentHashMap<String, MoveEvaluationRecord>()
@@ -103,6 +138,12 @@ class ChessXController(context: Context) {
     private var isReplayingCombination = false
     private var selectedCandidateUci: String? = null
 
+    // Anti-flicker deduplication caches
+    private var lastStatusSignature: String = ""
+    private var lastAnalysisSignature: String = ""
+    private var lastAdviceCacheKey: String = ""
+    private var lastAdviceCacheValue: CoachingAdvice? = null
+
     private val _uiState = MutableStateFlow(buildUiState(feedback = null))
     val uiState: StateFlow<ChessUiState> = _uiState.asStateFlow()
 
@@ -114,8 +155,18 @@ class ChessXController(context: Context) {
         )
 
         scope.launch {
-            engine.status.collect {
-                refreshState()
+            engine.status.collect { status ->
+                val sig = when (status) {
+                    is EngineStatus.Analyzing -> "A:${status.engineName}:${status.depth}"
+                    is EngineStatus.Ready -> "R:${status.engineName}"
+                    is EngineStatus.Error -> "E:${status.arabicMessage}"
+                    is EngineStatus.Initializing -> "I"
+                    is EngineStatus.Idle -> "ID"
+                }
+                if (sig != lastStatusSignature) {
+                    lastStatusSignature = sig
+                    refreshState()
+                }
             }
         }
 
@@ -134,38 +185,73 @@ class ChessXController(context: Context) {
                 }
 
                 val exactFen = game.exportFen()
-                val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
                 val validAnalysis = analysis?.takeIf { it.positionId == exactFen }
-                val advice = if (validAnalysis != null) {
-                    ArabicChessCoach.buildAdvice(
-                        board = game.currentState,
-                        userColor = game.playerColor,
-                        analysis = validAnalysis,
-                        allowAnySideForReview = allowAnySide,
-                        playStyle = currentSettings.playStyle,
-                        thresholds = currentSettings.thresholds
-                    )
-                } else {
-                    null
+                if (validAnalysis == null) {
+                    // Do NOT clear displayed arrows on transient null when we already have a cached analysis for this exact FEN
+                    if (analysis == null && analysisCache.containsKey(exactFen)) {
+                        return@collect
+                    }
+                    return@collect
                 }
 
-                if (validAnalysis != null && validAnalysis.isFinal && advice != null) {
-                    historyRepo.addEntry(
-                        AnalysisHistoryEntry(
-                            id = "${System.currentTimeMillis()}_${advice.bestMoveUci}",
-                            timestampMillis = System.currentTimeMillis(),
-                            playerColor = game.currentState.sideToMove,
-                            fen = exactFen,
-                            bestMoveSan = advice.bestMoveSan,
-                            evaluationLabel = advice.evaluationLabel,
-                            summary = advice.whyBetterText
+                val sig = buildAnalysisSignature(validAnalysis)
+                if (sig == lastAnalysisSignature) {
+                    return@collect
+                }
+                lastAnalysisSignature = sig
+
+                val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
+                val advice = getOrBuildAdvice(exactFen, validAnalysis, allowAnySide)
+
+                if (validAnalysis.isFinal && advice != null) {
+                    val top = cachedHistoryEntries.firstOrNull()
+                    if (top == null || top.fen != exactFen || top.bestMoveSan != advice.bestMoveSan) {
+                        historyRepo.addEntry(
+                            AnalysisHistoryEntry(
+                                id = "${System.currentTimeMillis()}_${advice.bestMoveUci}",
+                                timestampMillis = System.currentTimeMillis(),
+                                playerColor = game.currentState.sideToMove,
+                                fen = exactFen,
+                                bestMoveSan = advice.bestMoveSan,
+                                evaluationLabel = advice.evaluationLabel,
+                                summary = advice.whyBetterText
+                            )
                         )
-                    )
-                    cachedHistoryEntries = historyRepo.loadAll()
+                        cachedHistoryEntries = historyRepo.loadAll()
+                    }
                 }
                 _uiState.value = buildUiState(adviceOverride = advice)
             }
         }
+    }
+
+    private fun buildAnalysisSignature(a: EngineAnalysis): String {
+        val cands = a.candidates.joinToString(",") {
+            "${it.bestMoveUci}:${it.scoreCpFromWhite}:${it.mateInFromWhite}"
+        }
+        return "${a.positionId}|${a.depth}|${a.isFinal}|${a.recommendationStatus.name}|$cands"
+    }
+
+    private fun getOrBuildAdvice(
+        exactFen: String,
+        analysis: EngineAnalysis,
+        allowAnySide: Boolean
+    ): CoachingAdvice? {
+        val key = "${buildAnalysisSignature(analysis)}|${currentSettings.playStyle.name}|${game.playerColor.name}|$allowAnySide"
+        if (key == lastAdviceCacheKey && lastAdviceCacheValue != null) {
+            return lastAdviceCacheValue
+        }
+        val built = ArabicChessCoach.buildAdvice(
+            board = game.currentState,
+            userColor = game.playerColor,
+            analysis = analysis,
+            allowAnySideForReview = allowAnySide,
+            playStyle = currentSettings.playStyle,
+            thresholds = currentSettings.thresholds
+        )
+        lastAdviceCacheKey = key
+        lastAdviceCacheValue = built
+        return built
     }
 
     private fun tryClassifyLastMoveIfReady(postAnalysis: EngineAnalysis) {
@@ -723,7 +809,7 @@ class ChessXController(context: Context) {
             return
         }
         currentMode = AnalysisMode.DEEP
-        triggerAnalysisForCurrentState()
+        triggerAnalysisForCurrentState(force = true)
     }
 
     fun triggerAnalysisIfUserTurn(deep: Boolean = false) {
@@ -731,10 +817,10 @@ class ChessXController(context: Context) {
         if (deep) {
             currentMode = AnalysisMode.DEEP
         }
-        triggerAnalysisForCurrentState()
+        triggerAnalysisForCurrentState(force = deep)
     }
 
-    fun triggerAnalysisForCurrentState() {
+    fun triggerAnalysisForCurrentState(force: Boolean = false) {
         if (pgnReviewRunning || isReplayingCombination) return
         if (game.gameResult().isTerminal) {
             engine.stopAnalysis()
@@ -745,18 +831,32 @@ class ChessXController(context: Context) {
         if (!allowAnySide && game.currentState.sideToMove != game.playerColor) {
             engine.stopAnalysis()
             engine.clearAnalysis()
+            lastAnalysisSignature = ""
             refreshState()
             return
         }
 
+        val exactFen = game.exportFen()
         val (depth, timeMs) = when (currentMode) {
             AnalysisMode.QUICK -> currentSettings.quickAnalysisDepth to currentSettings.quickAnalysisTimeMs
             AnalysisMode.DEEP -> currentSettings.deepAnalysisDepth to currentSettings.deepAnalysisTimeMs
             AnalysisMode.REVIEW -> currentSettings.deepAnalysisDepth to currentSettings.deepAnalysisTimeMs
         }
 
+        if (!force) {
+            val existing = engine.analysis.value?.takeIf { it.positionId == exactFen }
+                ?: analysisCache[exactFen]
+            if (existing != null && existing.isFinal && existing.depth >= minOf(depth, 14) && existing.candidates.size >= minOf(currentSettings.multiPvCount, 3)) {
+                return
+            }
+            val currentStatus = engine.status.value
+            if (currentStatus is EngineStatus.Analyzing && engine.analysis.value?.positionId == exactFen) {
+                return
+            }
+        }
+
         engine.analyzePosition(
-            fen = game.exportFen(),
+            fen = exactFen,
             mode = currentMode,
             targetDepth = depth,
             moveTimeMs = timeMs
@@ -804,6 +904,252 @@ class ChessXController(context: Context) {
         refreshState(feedback = null)
     }
 
+    // ==================== PUZZLES ENGINE ====================
+
+    fun startPuzzle(puzzle: ChessPuzzle) {
+        puzzleReplyJob?.cancel()
+        val parsed = FenParser.parse(puzzle.fen).getOrNull() ?: return
+        activePuzzle = puzzle
+        puzzleBoard = parsed
+        puzzleStepIndex = 0
+        puzzleStatus = PuzzleSolveStatus.SOLVING
+        puzzleSelectedSquare = null
+        puzzleLegalDestinations = emptyList()
+        puzzleLastMove = null
+        puzzleHintVisible = false
+        puzzlePendingPromotion = null
+        puzzleFeedback = "دور ${puzzle.sideToMove.arabicName} — ابحث عن النقلة الصحيحة!"
+        refreshState()
+    }
+
+    fun startNextPuzzle() {
+        val list = cachedPuzzles
+        if (list.isEmpty()) return
+        val curIdx = list.indexOfFirst { it.id == activePuzzle?.id }
+        val next = list.getOrNull((curIdx + 1) % list.size) ?: list.first()
+        startPuzzle(next)
+    }
+
+    fun resetActivePuzzle() {
+        val p = activePuzzle ?: return
+        startPuzzle(p)
+    }
+
+    fun showPuzzleHint() {
+        val p = activePuzzle ?: return
+        puzzleHintVisible = true
+        val expectedUci = p.solutionUcis.getOrNull(puzzleStepIndex)
+        val expectedMove = expectedUci?.let { Move.fromUci(it) }
+        puzzleSelectedSquare = expectedMove?.from
+        puzzleLegalDestinations = if (expectedMove != null) listOf(expectedMove.to) else emptyList()
+        puzzleFeedback = "تلميح: ${p.hintArabic}"
+        refreshState()
+    }
+
+    fun revealPuzzleSolution() {
+        val p = activePuzzle ?: return
+        puzzleReplyJob?.cancel()
+        val start = FenParser.parse(p.fen).getOrNull() ?: return
+        puzzleBoard = start
+        puzzleStepIndex = 0
+        puzzleSelectedSquare = null
+        puzzleLegalDestinations = emptyList()
+        puzzlePendingPromotion = null
+        puzzleStatus = PuzzleSolveStatus.SHOWING_SOLUTION
+        puzzleFeedback = "الحل الكامل: ${p.solutionSans.joinToString(" ← ")}"
+        refreshState()
+
+        puzzleReplyJob = scope.launch {
+            var board = start
+            for (i in p.solutionUcis.indices) {
+                delay(750L)
+                val mv = Move.fromUci(p.solutionUcis[i]) ?: break
+                val legal = MoveGenerator.generateLegalMoves(board).firstOrNull { it == mv } ?: break
+                board = MoveGenerator.applyMove(board, legal)
+                puzzleBoard = board
+                puzzleLastMove = legal
+                puzzleStepIndex = i + 1
+                refreshState()
+            }
+        }
+    }
+
+    fun tapPuzzleSquare(square: Square) {
+        val p = activePuzzle ?: return
+        if (puzzleStatus == PuzzleSolveStatus.OPPONENT_REPLYING ||
+            puzzleStatus == PuzzleSolveStatus.SOLVED ||
+            puzzleStatus == PuzzleSolveStatus.SHOWING_SOLUTION
+        ) {
+            return
+        }
+
+        val currentSel = puzzleSelectedSquare
+        if (currentSel != null && square in puzzleLegalDestinations) {
+            val movingPiece = puzzleBoard.pieceAt(currentSel)
+            val promoRank = if (movingPiece?.color == PieceColor.WHITE) 7 else 0
+            val needsPromo = movingPiece?.type == PieceType.PAWN &&
+                square.rank == promoRank &&
+                MoveGenerator.generateLegalMoves(puzzleBoard, currentSel).any { it.to == square && it.promotion != null }
+            if (needsPromo) {
+                puzzlePendingPromotion = currentSel to square
+                refreshState()
+                return
+            }
+            submitPuzzleMove(Move(currentSel, square))
+            return
+        }
+
+        puzzlePendingPromotion = null
+        val piece = puzzleBoard.pieceAt(square)
+        if (piece != null && piece.color == puzzleBoard.sideToMove) {
+            puzzleSelectedSquare = square
+            puzzleLegalDestinations = MoveGenerator.generateLegalMoves(puzzleBoard, square).map { it.to }.distinct()
+            refreshState()
+        } else {
+            puzzleSelectedSquare = null
+            puzzleLegalDestinations = emptyList()
+            refreshState()
+        }
+    }
+
+    fun confirmPuzzlePromotion(pieceType: PieceType) {
+        val pair = puzzlePendingPromotion ?: return
+        puzzlePendingPromotion = null
+        submitPuzzleMove(Move(pair.first, pair.second, pieceType))
+    }
+
+    fun cancelPuzzlePromotion() {
+        puzzlePendingPromotion = null
+        refreshState()
+    }
+
+    private fun submitPuzzleMove(move: Move) {
+        val p = activePuzzle ?: return
+        val legalMoves = MoveGenerator.generateLegalMoves(puzzleBoard)
+        val matched = legalMoves.firstOrNull { it == move } ?: return
+        val expectedUci = p.solutionUcis.getOrNull(puzzleStepIndex) ?: return
+
+        puzzleSelectedSquare = null
+        puzzleLegalDestinations = emptyList()
+        puzzlePendingPromotion = null
+
+        val playedSan = SanFormatter.toSan(puzzleBoard, matched)
+        val isMatch = matched.toUci().equals(expectedUci, ignoreCase = true)
+
+        if (!isMatch) {
+            puzzleStatus = PuzzleSolveStatus.WRONG_MOVE
+            puzzleStreak = 0
+            puzzleRepo.saveStreak(0)
+            puzzleRepo.recordAttempt(p.id)
+            cachedPuzzles = puzzleRepo.loadAllPuzzles()
+            activePuzzle = cachedPuzzles.firstOrNull { it.id == p.id } ?: p
+            puzzleFeedback = "✗ النقلة $playedSan ليست الحل الصحيح — جرّب نقلة أقوى أو اضغط تلميح!"
+            refreshState()
+            return
+        }
+
+        // Apply player's correct move
+        puzzleBoard = MoveGenerator.applyMove(puzzleBoard, matched)
+        puzzleLastMove = matched
+        puzzleStepIndex += 1
+        puzzleHintVisible = false
+
+        if (puzzleStepIndex >= p.solutionUcis.size) {
+            puzzleStatus = PuzzleSolveStatus.SOLVED
+            puzzleStreak += 1
+            puzzleRepo.saveStreak(puzzleStreak)
+            puzzleRepo.markSolved(p.id)
+            cachedPuzzles = puzzleRepo.loadAllPuzzles()
+            activePuzzle = cachedPuzzles.firstOrNull { it.id == p.id } ?: p
+            puzzleFeedback = "★ ممتاز! حللت اللغز بنجاح (${p.solutionSans.joinToString(" ")})"
+            refreshState()
+            return
+        }
+
+        // Auto-play opponent's forced reply move
+        val replyUci = p.solutionUcis[puzzleStepIndex]
+        val replySan = p.solutionSans.getOrNull(puzzleStepIndex) ?: replyUci
+        puzzleStatus = PuzzleSolveStatus.OPPONENT_REPLYING
+        puzzleFeedback = "✓ نقلة صحيحة ($playedSan)! جاري رد الخصم..."
+        refreshState()
+
+        puzzleReplyJob?.cancel()
+        puzzleReplyJob = scope.launch {
+            delay(480L)
+            val replyRaw = Move.fromUci(replyUci) ?: return@launch
+            val replyLegal = MoveGenerator.generateLegalMoves(puzzleBoard).firstOrNull { it == replyRaw } ?: return@launch
+            puzzleBoard = MoveGenerator.applyMove(puzzleBoard, replyLegal)
+            puzzleLastMove = replyLegal
+            puzzleStepIndex += 1
+            if (puzzleStepIndex >= p.solutionUcis.size) {
+                puzzleStatus = PuzzleSolveStatus.SOLVED
+                puzzleStreak += 1
+                puzzleRepo.saveStreak(puzzleStreak)
+                puzzleRepo.markSolved(p.id)
+                cachedPuzzles = puzzleRepo.loadAllPuzzles()
+                activePuzzle = cachedPuzzles.firstOrNull { it.id == p.id } ?: p
+                puzzleFeedback = "★ ممتاز! اكتمل حل اللغز!"
+            } else {
+                puzzleStatus = PuzzleSolveStatus.SOLVING
+                puzzleFeedback = "الخصم رد بـ $replySan — أكمل الحل الآن!"
+            }
+            refreshState()
+        }
+    }
+
+    fun createCustomPuzzle(
+        title: String,
+        fen: String,
+        rawSolution: String,
+        themeArabic: String,
+        hintArabic: String,
+        difficulty: PuzzleDifficulty
+    ): Result<ChessPuzzle> {
+        val cleanTitle = title.trim().ifBlank { "لغز مخصص #${cachedPuzzles.count { !it.isBuiltIn } + 1}" }
+        val validatedFenBoard = FenParser.parse(fen.trim()).getOrElse {
+            return Result.failure(IllegalArgumentException("موقف الرقعة غير صالح (FEN): ${it.message}"))
+        }
+        val (ucis, sans) = PuzzleRepository.parseAndValidateSolution(validatedFenBoard.toFen(), rawSolution)
+            .getOrElse { return Result.failure(it) }
+
+        val puzzle = ChessPuzzle(
+            id = "custom_${System.currentTimeMillis()}",
+            title = cleanTitle,
+            fen = validatedFenBoard.toFen(),
+            solutionUcis = ucis,
+            solutionSans = sans,
+            sideToMove = validatedFenBoard.sideToMove,
+            themeArabic = themeArabic.trim().ifBlank { "لغز مخصص" },
+            hintArabic = hintArabic.trim().ifBlank { "ابحث عن أفضل نقلة إجبارية للخصم." },
+            difficulty = difficulty,
+            isBuiltIn = false,
+            isSolved = false,
+            attempts = 0,
+            createdAtMillis = System.currentTimeMillis()
+        )
+        puzzleRepo.saveCustomPuzzle(puzzle)
+        cachedPuzzles = puzzleRepo.loadAllPuzzles()
+        startPuzzle(puzzle)
+        return Result.success(puzzle)
+    }
+
+    fun deleteCustomPuzzle(id: String) {
+        puzzleRepo.deleteCustomPuzzle(id)
+        cachedPuzzles = puzzleRepo.loadAllPuzzles()
+        if (activePuzzle?.id == id) {
+            val fallback = cachedPuzzles.firstOrNull()
+            if (fallback != null) {
+                startPuzzle(fallback)
+            } else {
+                activePuzzle = null
+                puzzleStatus = PuzzleSolveStatus.IDLE
+                refreshState()
+            }
+        } else {
+            refreshState()
+        }
+    }
+
     private fun setFeedback(message: String) {
         _uiState.value = buildUiState(feedback = message)
     }
@@ -819,17 +1165,12 @@ class ChessXController(context: Context) {
         adviceOverride: CoachingAdvice? = null
     ): ChessUiState {
         val exactFen = game.exportFen()
+        // Smooth fallback to cached analysis for the exact same FEN prevents arrows from blinking off during deeper re-search
         val currentAnalysis = engine.analysis.value?.takeIf { it.positionId == exactFen }
+            ?: analysisCache[exactFen]
         val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
         val resolvedAdvice = adviceOverride ?: currentAnalysis?.let {
-            ArabicChessCoach.buildAdvice(
-                board = game.currentState,
-                userColor = game.playerColor,
-                analysis = it,
-                allowAnySideForReview = allowAnySide,
-                playStyle = currentSettings.playStyle,
-                thresholds = currentSettings.thresholds
-            )
+            getOrBuildAdvice(exactFen, it, allowAnySide)
         }
 
         val activeMoves = game.activeMoveHistory
@@ -842,6 +1183,7 @@ class ChessXController(context: Context) {
         }
         val lastPlyIdx = game.currentMoveIndex - 1
         val currentMoveEval = if (lastPlyIdx >= 0) classificationsMap[lastPlyIdx] else null
+        val solvedCount = cachedPuzzles.count { it.isSolved }
 
         return ChessUiState(
             board = game.currentState,
@@ -875,7 +1217,20 @@ class ChessXController(context: Context) {
             pgnReviewReport = pgnReviewReport,
             isReplayingCombination = isReplayingCombination,
             selectedCandidateUci = selectedCandidateUci,
-            feedbackMessage = feedback
+            feedbackMessage = feedback,
+            puzzles = cachedPuzzles,
+            activePuzzle = activePuzzle,
+            puzzleBoard = puzzleBoard,
+            puzzleStepIndex = puzzleStepIndex,
+            puzzleStatus = puzzleStatus,
+            puzzleFeedback = puzzleFeedback,
+            puzzleSelectedSquare = puzzleSelectedSquare,
+            puzzleLegalDestinations = puzzleLegalDestinations,
+            puzzleLastMove = puzzleLastMove,
+            puzzleHintVisible = puzzleHintVisible,
+            puzzlePendingPromotion = puzzlePendingPromotion,
+            puzzleSolvedCount = solvedCount,
+            puzzleStreak = puzzleStreak
         )
     }
 }

@@ -66,7 +66,9 @@ fun HomeScreen(
     onStartNewGameWithColorPrompt: () -> Unit,
     onSelectColor: (PieceColor) -> Unit,
     onRetryEngine: () -> Unit,
-    onOpenPracticeBoard: () -> Unit
+    onOpenPracticeBoard: () -> Unit,
+    onOpenPuzzles: () -> Unit,
+    onOpenHistory: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -264,6 +266,27 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("بدء دور تدريبي جديد مع اختيار اللون")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenPuzzles,
+                        border = BorderStroke(1.dp, ChessXGold),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ChessXGold),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("ألغاز الشطرنج (${state.puzzleSolvedCount}/${state.puzzles.size})", fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenHistory,
+                        border = BorderStroke(1.dp, ChessXBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ChessXTextSecondary),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("السجل والدليل", fontSize = 11.5.sp, maxLines = 1)
+                    }
                 }
             }
         }

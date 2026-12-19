@@ -58,6 +58,7 @@ class UciSessionCoordinator(
     private var displayedMateForSide: Int? = null
     private var lastPublishedChangeReason: String? = null
     private var lastPreviousMoveUci: String? = null
+    private var lastPublishedSnapshotSignature: String = ""
 
     fun startHandshake(threads: Int, hashMb: Int, multiPv: Int = this.multiPvCount) {
         synchronized(lock) {
@@ -119,8 +120,11 @@ class UciSessionCoordinator(
                 moveTimeMs = moveTimeMs.coerceIn(400L, 30000L)
             )
 
-            // Reset UI output immediately so old board moves never stay displayed
-            onAnalysisChanged(null)
+            // Only clear displayed analysis when the position actually changed so arrows never blink during deeper re-analysis
+            val currentActiveFen = activeSearch?.fen
+            if (currentActiveFen == null || currentActiveFen != normalizedFen) {
+                onAnalysisChanged(null)
+            }
 
             if (!engineReady) {
                 pendingSearch?.let { onSearchCancelled(it.searchId) }
@@ -210,12 +214,27 @@ class UciSessionCoordinator(
 
                 currentCandidates[info.multiPv] = info
 
-                // Emit stable updates once depth >= 4 and PV1 for this depth is present; also update when PV2..PV5 finish at same depth
+                // Emit stable updates only when PV1 strictly advances in depth (or first publish),
+                // or when the full MultiPV batch completes at the current depth without repeating identical snapshots.
                 val pv1 = currentCandidates[1] ?: return
                 val minPublishDepth = if (current.mode == AnalysisMode.QUICK) 4 else 5
-                val isPv1Advance = info.multiPv == 1 && pv1.depth >= minPublishDepth && pv1.depth >= highestPublishedDepth
-                val isSecondaryFill = info.multiPv in 2..multiPvCount && pv1.depth >= minPublishDepth && info.depth >= pv1.depth
-                if (isPv1Advance || isSecondaryFill) {
+                val isFirstPublish = displayedBestMoveUci == null && pv1.depth >= minPublishDepth
+                val isPv1Advance = info.multiPv == 1 && pv1.depth >= minPublishDepth && (isFirstPublish || pv1.depth > highestPublishedDepth)
+                val completedAtDepth = (1..multiPvCount).count { idx ->
+                    (currentCandidates[idx]?.depth ?: 0) >= pv1.depth
+                }
+                val isFullBatchComplete = info.multiPv in 2..multiPvCount &&
+                    pv1.depth >= minPublishDepth &&
+                    info.depth >= pv1.depth &&
+                    completedAtDepth == multiPvCount
+                val isNewCandidateCountAtDepth = if (isFullBatchComplete) {
+                    val sig = buildSnapshotSignatureLocked(pv1.depth)
+                    sig != lastPublishedSnapshotSignature
+                } else {
+                    false
+                }
+
+                if (isPv1Advance || isNewCandidateCountAtDepth) {
                     publishSnapshotLocked(current, isFinal = false, overrideBestUci = null)
                     if (isPv1Advance) {
                         onStatusChanged(
@@ -274,10 +293,18 @@ class UciSessionCoordinator(
         displayedMateForSide = null
         lastPublishedChangeReason = null
         lastPreviousMoveUci = null
+        lastPublishedSnapshotSignature = ""
 
         onStatusChanged(EngineStatus.Analyzing(engineName, 0, 0L))
         transport.sendCommand("position fen ${req.fen}")
         transport.sendCommand("go depth ${req.targetDepth} movetime ${req.moveTimeMs}")
+    }
+
+    private fun buildSnapshotSignatureLocked(depth: Int): String {
+        val moves = (1..multiPvCount).mapNotNull { idx ->
+            currentCandidates[idx]?.pvMoves?.firstOrNull()
+        }
+        return "$depth:${moves.joinToString(",")}"
     }
 
     private fun publishSnapshotLocked(
@@ -367,6 +394,7 @@ class UciSessionCoordinator(
         displayedBestMoveUci = newMove
         displayedScoreForSideCp = newScoreSide
         displayedMateForSide = newMateSide
+        lastPublishedSnapshotSignature = "$topDepth:${candidates.joinToString(",") { it.bestMoveUci }}"
 
         val analysis = EngineAnalysis(
             positionId = current.fen,

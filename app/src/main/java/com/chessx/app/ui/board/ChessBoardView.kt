@@ -42,6 +42,7 @@ class ChessBoardView @JvmOverloads constructor(
     var onSquareTapped: ((Square) -> Unit)? = null
 
     private var boardState: BoardState = BoardState.standard()
+    private var lastBoardFen: String = boardState.toFen()
     private var orientationColor: PieceColor = PieceColor.WHITE
     private var selectedSquare: Square? = null
     private var legalTargets: Set<Square> = emptySet()
@@ -52,6 +53,10 @@ class ChessBoardView @JvmOverloads constructor(
     private var isInCheck: Boolean = false
     private var highlightedClass: ChessXMoveClass? = null
     private var showAllMoveMarks: Boolean = true
+
+    private val arrowPath = Path()
+    private var lastCheckShaderKey: String = ""
+    private var lastBrilliantShaderKey: String = ""
 
     private val lightSquarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E6DFCF")
@@ -133,10 +138,27 @@ class ChessBoardView @JvmOverloads constructor(
         candidateArrows: List<CandidateBoardArrow> = emptyList(),
         showAllMoveMarks: Boolean = true
     ) {
+        val incomingFen = board.toFen()
+        val incomingLegal = if (legalMoves.isEmpty()) emptySet() else legalMoves.toSet()
+        if (incomingFen == this.lastBoardFen &&
+            playerColor == this.orientationColor &&
+            selected == this.selectedSquare &&
+            incomingLegal == this.legalTargets &&
+            lastMove == this.lastMove &&
+            bestMoveArrow == this.bestMoveArrow &&
+            candidateArrows == this.candidateArrows &&
+            showCoordinates == this.showCoordinates &&
+            isInCheck == this.isInCheck &&
+            highlightedClass == this.highlightedClass &&
+            showAllMoveMarks == this.showAllMoveMarks
+        ) {
+            return
+        }
         this.boardState = board
+        this.lastBoardFen = incomingFen
         this.orientationColor = playerColor
         this.selectedSquare = selected
-        this.legalTargets = legalMoves.toSet()
+        this.legalTargets = incomingLegal
         this.lastMove = lastMove
         this.bestMoveArrow = bestMoveArrow
         this.candidateArrows = candidateArrows
@@ -191,14 +213,18 @@ class ChessBoardView @JvmOverloads constructor(
                         if (lastMove?.to == square) {
                             val cx = left + sqSize / 2f
                             val cy = top + sqSize / 2f
-                            brilliantGlowPaint.shader = RadialGradient(
-                                cx,
-                                cy,
-                                sqSize * 0.6f,
-                                Color.argb(170, 34, 211, 238),
-                                Color.TRANSPARENT,
-                                Shader.TileMode.CLAMP
-                            )
+                            val shaderKey = "${square.index}_${sqSize.toInt()}_$orientationColor"
+                            if (lastBrilliantShaderKey != shaderKey) {
+                                lastBrilliantShaderKey = shaderKey
+                                brilliantGlowPaint.shader = RadialGradient(
+                                    cx,
+                                    cy,
+                                    sqSize * 0.6f,
+                                    Color.argb(170, 34, 211, 238),
+                                    Color.TRANSPARENT,
+                                    Shader.TileMode.CLAMP
+                                )
+                            }
                             canvas.drawRect(left, top, right, bottom, brilliantGlowPaint)
                             brilliantBorderPaint.strokeWidth = sqSize * 0.06f
                             canvas.drawRect(
@@ -223,14 +249,18 @@ class ChessBoardView @JvmOverloads constructor(
                 if (checkKingSquare == square) {
                     val cx = left + sqSize / 2f
                     val cy = top + sqSize / 2f
-                    checkPaint.shader = RadialGradient(
-                        cx,
-                        cy,
-                        sqSize * 0.55f,
-                        Color.argb(220, 239, 68, 68),
-                        Color.TRANSPARENT,
-                        Shader.TileMode.CLAMP
-                    )
+                    val checkKey = "${square.index}_${sqSize.toInt()}_$orientationColor"
+                    if (lastCheckShaderKey != checkKey) {
+                        lastCheckShaderKey = checkKey
+                        checkPaint.shader = RadialGradient(
+                            cx,
+                            cy,
+                            sqSize * 0.55f,
+                            Color.argb(220, 239, 68, 68),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP
+                        )
+                    }
                     canvas.drawRect(left, top, right, bottom, checkPaint)
                 }
 
@@ -415,13 +445,12 @@ class ChessBoardView @JvmOverloads constructor(
         val x2 = endX - (headLength * cos(angle + headAngle)).toFloat()
         val y2 = endY - (headLength * sin(angle + headAngle)).toFloat()
 
-        val path = Path().apply {
-            moveTo(endX, endY)
-            lineTo(x1, y1)
-            lineTo(x2, y2)
-            close()
-        }
-        canvas.drawPath(path, arrowHeadPaint)
+        arrowPath.reset()
+        arrowPath.moveTo(endX, endY)
+        arrowPath.lineTo(x1, y1)
+        arrowPath.lineTo(x2, y2)
+        arrowPath.close()
+        canvas.drawPath(arrowPath, arrowHeadPaint)
     }
 
     private fun visualToSquare(visualRow: Int, visualCol: Int): Square {
