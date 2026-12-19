@@ -50,7 +50,8 @@ class PuzzleRepositoryTest {
         assertTrue(sanRes.isSuccess)
         assertEquals(listOf("e2e8", "d8e8", "e1e8"), sanRes.getOrThrow().first)
 
-        val illegalRes = PuzzleRepository.parseAndValidateSolution(fen, "e2e7 d8e8")
+        // e1e8 is genuinely illegal: White's own Queen on e2 blocks the Rook on e1
+        val illegalRes = PuzzleRepository.parseAndValidateSolution(fen, "e1e8 d8e8")
         assertTrue(illegalRes.isFailure)
 
         val emptyRes = PuzzleRepository.parseAndValidateSolution(fen, "   ")
