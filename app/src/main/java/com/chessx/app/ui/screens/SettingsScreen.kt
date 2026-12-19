@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chessx.app.chess.PieceColor
+import com.chessx.app.coach.CoachPlayStyle
 import com.chessx.app.data.ChessUiState
 import com.chessx.app.data.UserSettings
 import com.chessx.app.ui.theme.ChessXBorder
@@ -81,13 +82,13 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "عدد أنوية المعالج لمحرك Stockfish (توفير البطارية)",
+                    text = "عدد أنوية المعالج لمحرك Stockfish (أقوى ذكاء)",
                     color = ChessXTextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(1, 2, 3).forEach { threads ->
+                    listOf(2, 4, 6, 8).forEach { threads ->
                         SettingOptionButton(
                             label = "$threads",
                             selected = s.stockfishThreads == threads,
@@ -104,7 +105,7 @@ fun SettingsScreen(
                     fontSize = 14.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(16, 32).forEach { hashMb ->
+                    listOf(32, 64, 128).forEach { hashMb ->
                         SettingOptionButton(
                             label = "$hashMb MB",
                             selected = s.stockfishHashMb == hashMb,
@@ -115,17 +116,42 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "مدة التحليل السريع (Quick Analysis)",
+                    text = "عدد النقلات المرشحة المعروضة (MultiPV)",
                     color = ChessXTextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(1500L to "1.5 ث", 2000L to "2 ث", 3000L to "3 ث").forEach { (ms, label) ->
+                    listOf(3, 4, 5).forEach { mp ->
+                        SettingOptionButton(
+                            label = "$mp نقلات",
+                            selected = s.multiPvCount == mp,
+                            onClick = { onUpdateSettings(s.copy(multiPvCount = mp)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "مدة وعمق التحليل السريع (Quick Analysis)",
+                    color = ChessXTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        Triple(2500L, 14, "2.5ث/د14"),
+                        Triple(3500L, 16, "3.5ث/د16"),
+                        Triple(5000L, 18, "5ث/د18")
+                    ).forEach { (ms, depth, label) ->
                         SettingOptionButton(
                             label = label,
-                            selected = s.quickAnalysisTimeMs == ms,
-                            onClick = { onUpdateSettings(s.copy(quickAnalysisTimeMs = ms)) },
+                            selected = s.quickAnalysisTimeMs == ms && s.quickAnalysisDepth == depth,
+                            onClick = {
+                                onUpdateSettings(
+                                    s.copy(quickAnalysisTimeMs = ms, quickAnalysisDepth = depth)
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -139,9 +165,9 @@ fun SettingsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        Triple(4000L, 16, "4 ث / د16"),
-                        Triple(6000L, 18, "6 ث / د18"),
-                        Triple(9000L, 20, "9 ث / د20")
+                        Triple(6000L, 18, "6ث/د18"),
+                        Triple(10000L, 22, "10ث/د22"),
+                        Triple(15000L, 24, "15ث/د24")
                     ).forEach { (ms, depth, label) ->
                         SettingOptionButton(
                             label = label,
@@ -154,6 +180,29 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = ChessXSurface),
+            border = BorderStroke(1.dp, ChessXBorder),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "أسلوب التدريب الافتراضي",
+                    color = ChessXTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                CoachPlayStyle.entries.forEach { style ->
+                    SettingOptionButton(
+                        label = "${style.arabicTitle} — ${style.arabicDescription}",
+                        selected = s.playStyle == style,
+                        onClick = { onUpdateSettings(s.copy(playStyle = style)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -185,12 +234,42 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("عرض سهم أفضل نقلة على الرقعة", color = ChessXTextPrimary, fontSize = 14.sp)
-                        Text("يرسم سهماً ذهبياً لتوصية Stockfish عند دورك", color = ChessXTextSecondary, fontSize = 11.sp)
+                        Text("عرض أسهم النقلات المرشحة على الرقعة", color = ChessXTextPrimary, fontSize = 14.sp)
+                        Text("يرسم أسهماً ملوّنة حسب علامة كل نقلة (بريلينت/أفضل/بلندر)", color = ChessXTextSecondary, fontSize = 11.sp)
                     }
                     Switch(
                         checked = s.showBestMoveArrow,
                         onCheckedChange = { onUpdateSettings(s.copy(showBestMoveArrow = it)) }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("إظهار علامات جميع النقلات (بما فيها الجيدة •)", color = ChessXTextPrimary, fontSize = 14.sp)
+                        Text("يعرض الشارة على الرقعة وعلى كل نقلة في السجل للطرفين", color = ChessXTextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = s.showAllMoveMarks,
+                        onCheckedChange = { onUpdateSettings(s.copy(showAllMoveMarks = it)) }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("تحليل دور الخصم تلقائياً وعرض شرحه", color = ChessXTextPrimary, fontSize = 14.sp)
+                        Text("يشرح تهديدات الخصم ويظهر علامة لعبته فور تنفيذها", color = ChessXTextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = s.analyzeOpponentMoves,
+                        onCheckedChange = { onUpdateSettings(s.copy(analyzeOpponentMoves = it)) }
                     )
                 }
             }

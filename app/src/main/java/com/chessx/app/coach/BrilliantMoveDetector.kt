@@ -21,7 +21,8 @@ object BrilliantMoveDetector {
         preAnalysis: EngineAnalysis?,
         postAnalysis: EngineAnalysis?,
         thresholds: MoveClassificationThresholds = MoveClassificationThresholds(),
-        plyIndex: Int = 0
+        plyIndex: Int = 0,
+        allowPreliminaryForNonBrilliant: Boolean = false
     ): MoveEvaluationRecord {
         val fenBefore = boardBefore.toFen()
         val moverColor = boardBefore.sideToMove
@@ -43,10 +44,19 @@ object BrilliantMoveDetector {
         val validPost = if (isCheckmateAfter || isStalemateAfter) null else postAnalysis?.takeIf { it.positionId == fenAfter }
 
         val minDepth = thresholds.minVerificationDepth.coerceAtLeast(8)
-        val postReady = isCheckmateAfter || isStalemateAfter ||
+        val liveMinDepth = if (allowPreliminaryForNonBrilliant) 6 else minDepth
+        val preFullyVerified = validPre != null && validPre.isFinal && validPre.depth >= minDepth && validPre.bestCandidate != null
+        val postFullyVerified = isCheckmateAfter || isStalemateAfter ||
             (validPost != null && validPost.isFinal && validPost.depth >= minDepth && validPost.bestCandidate != null)
+        val isFullyVerified = preFullyVerified && postFullyVerified
 
-        if (validPre == null || !validPre.isFinal || validPre.depth < minDepth || validPre.bestCandidate == null || !postReady) {
+        val preOk = validPre != null && validPre.depth >= liveMinDepth && validPre.bestCandidate != null &&
+            (allowPreliminaryForNonBrilliant || validPre.isFinal)
+        val postOk = isCheckmateAfter || isStalemateAfter ||
+            (validPost != null && validPost.depth >= liveMinDepth && validPost.bestCandidate != null &&
+                (allowPreliminaryForNonBrilliant || validPost.isFinal))
+
+        if (validPre == null || !preOk || !postOk) {
             val depthSeen = minOf(validPre?.depth ?: 0, validPost?.depth ?: 0)
             return MoveEvaluationRecord(
                 id = "${fenBefore}_${validatedMove.toUci()}",
@@ -153,22 +163,27 @@ object BrilliantMoveDetector {
         }
 
         // Check whether move satisfies strict Brilliant criteria without false positives
-        val brilliantReason = evaluateBrilliantQualification(
-            boardBefore = boardBefore,
-            playedMove = validatedMove,
-            facts = facts,
-            sacrificedPiece = sacrificedPiece,
-            isPreBest = isPreBest,
-            cpLoss = cpLoss,
-            evalBeforeCp = evalBeforeCp,
-            evalAfterCp = evalAfterCp,
-            altEvalCp = altEvalCp,
-            secondGapCp = secondGapCp,
-            mateAfter = mateAfter,
-            isCheckmateAfter = isCheckmateAfter,
-            verifiedPostPvSize = verifiedPostPv.size,
-            thresholds = thresholds
-        )
+        // Only grant BRILLIANT when fully verified (isFinal && depth >= minVerificationDepth)
+        val brilliantReason = if (isFullyVerified) {
+            evaluateBrilliantQualification(
+                boardBefore = boardBefore,
+                playedMove = validatedMove,
+                facts = facts,
+                sacrificedPiece = sacrificedPiece,
+                isPreBest = isPreBest,
+                cpLoss = cpLoss,
+                evalBeforeCp = evalBeforeCp,
+                evalAfterCp = evalAfterCp,
+                altEvalCp = altEvalCp,
+                secondGapCp = secondGapCp,
+                mateAfter = mateAfter,
+                isCheckmateAfter = isCheckmateAfter,
+                verifiedPostPvSize = verifiedPostPv.size,
+                thresholds = thresholds
+            )
+        } else {
+            null
+        }
 
         val classification = when {
             brilliantReason != null -> ChessXMoveClass.BRILLIANT

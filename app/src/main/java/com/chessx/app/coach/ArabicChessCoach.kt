@@ -18,7 +18,12 @@ data class CandidateMoveAdvice(
     val evaluationLabel: String,
     val depth: Int,
     val continuationSan: String,
-    val explanation: String
+    val explanation: String,
+    val classification: ChessXMoveClass = ChessXMoveClass.BEST,
+    val cpLossVsBest: Int = 0,
+    val styleBadgeArabic: String? = null,
+    val isStylePick: Boolean = false,
+    val sacrificedPieceArabic: String? = null
 )
 
 data class CoachingAdvice(
@@ -43,7 +48,7 @@ data class CoachingAdvice(
     // C. My Next Best Move
     val myNextMoveSan: String?,
     val followUpPlanText: String,
-    // D. Top 3 MultiPV Candidate Moves
+    // D. Top MultiPV (up to 5) Candidate Moves with marks and explanations
     val candidateMoves: List<CandidateMoveAdvice>,
     // F. Verified Tactical Warnings & Safety Checks
     val threatText: String,
@@ -52,7 +57,15 @@ data class CoachingAdvice(
     // G. Long-Term Strategic Plan & Mistakes to Avoid
     val longTermPlanText: String,
     val mistakesToAvoidText: String,
-    val tacticalTags: List<String>
+    val tacticalTags: List<String>,
+    // H. Style-aware & Opponent-turn Coaching
+    val sideToMove: PieceColor = PieceColor.WHITE,
+    val isOpponentTurn: Boolean = false,
+    val playStyle: CoachPlayStyle = CoachPlayStyle.BALANCED,
+    val recommendedClassification: ChessXMoveClass = ChessXMoveClass.BEST,
+    val styleAdviceText: String = "",
+    val comebackPlanText: String? = null,
+    val stylePickUci: String = bestMoveUci
 ) {
     // Compatibility helper aliases
     val expectedReplyText: String get() = opponentReplyText
@@ -70,12 +83,15 @@ object ArabicChessCoach {
         board: BoardState,
         userColor: PieceColor,
         analysis: EngineAnalysis,
-        allowAnySideForReview: Boolean = false
+        allowAnySideForReview: Boolean = false,
+        playStyle: CoachPlayStyle = CoachPlayStyle.BALANCED,
+        thresholds: MoveClassificationThresholds = MoveClassificationThresholds()
     ): CoachingAdvice? {
         if (analysis.positionId != board.toFen()) return null
         if (!allowAnySideForReview && board.sideToMove != userColor) return null
 
         val targetSide = board.sideToMove
+        val isOpponentTurn = targetSide != userColor
         val bestMove = Move.fromUci(analysis.bestMoveUci) ?: return null
         val legal = MoveGenerator.generateLegalMoves(board)
         val validatedMove = legal.firstOrNull { it == bestMove } ?: return null
@@ -146,13 +162,28 @@ object ArabicChessCoach {
             sideColor = targetSide
         )
 
-        // D. MultiPV=3 Candidate Moves Comparison
-        val candidateAdvices = buildCandidateList(
+        // D. MultiPV Candidate Moves (up to 5) with ChessX Marks, style tags, and explanations
+        val rawCandidateAdvices = buildCandidateList(
             board = board,
             candidates = analysis.candidates,
             viewerColor = targetSide,
-            bestCandidateScoreCp = analysis.scoreCpFor(targetSide)
+            bestCandidateScoreCp = analysis.scoreCpFor(targetSide),
+            bestCandidateMate = analysis.mateInFor(targetSide),
+            analysis = analysis,
+            thresholds = thresholds,
+            playStyle = playStyle
         )
+        val (candidateAdvices, stylePick, styleAdviceText, comebackPlanText) = applyPlayStyle(
+            candidates = rawCandidateAdvices,
+            playStyle = playStyle,
+            bestSan = bestSan,
+            isOpponentTurn = isOpponentTurn,
+            evalCp = analysis.scoreCpFor(targetSide),
+            targetSide = targetSide
+        )
+
+        val recommendedClassification = candidateAdvices.firstOrNull { it.uci == validatedMove.toUci() }?.classification
+            ?: ChessXMoveClass.BEST
 
         // F. Verified Tactical Safety Checks & Warnings
         val (threatText, warnings, criticalWarning) = buildSafetyAndWarnings(
@@ -198,7 +229,14 @@ object ArabicChessCoach {
             hasCriticalSafetyWarning = criticalWarning,
             longTermPlanText = longTermPlanText,
             mistakesToAvoidText = mistakesToAvoidText,
-            tacticalTags = tags.distinct()
+            tacticalTags = tags.distinct(),
+            sideToMove = targetSide,
+            isOpponentTurn = isOpponentTurn,
+            playStyle = playStyle,
+            recommendedClassification = recommendedClassification,
+            styleAdviceText = styleAdviceText,
+            comebackPlanText = comebackPlanText,
+            stylePickUci = stylePick?.uci ?: validatedMove.toUci()
         )
     }
 
@@ -355,35 +393,110 @@ object ArabicChessCoach {
         board: BoardState,
         candidates: List<CandidateMoveAnalysis>,
         viewerColor: PieceColor,
-        bestCandidateScoreCp: Int?
+        bestCandidateScoreCp: Int?,
+        bestCandidateMate: Int?,
+        analysis: EngineAnalysis,
+        thresholds: MoveClassificationThresholds,
+        playStyle: CoachPlayStyle
     ): List<CandidateMoveAdvice> {
         val legal = MoveGenerator.generateLegalMoves(board)
-        return candidates.take(3).mapNotNull { cand ->
+        val bestComparable = BrilliantMoveDetector.toComparableCp(bestCandidateScoreCp, bestCandidateMate)
+        val secondCand = candidates.getOrNull(1)
+        val secondComparable = secondCand?.let {
+            BrilliantMoveDetector.toComparableCp(it.scoreCpFor(viewerColor), it.mateInFor(viewerColor))
+        }
+        val gap1Vs2 = if (secondComparable != null) bestComparable - secondComparable else 0
+
+        return candidates.take(5).mapNotNull { cand ->
             val move = Move.fromUci(cand.bestMoveUci) ?: return@mapNotNull null
             val validated = legal.firstOrNull { it == move } ?: return@mapNotNull null
             val san = SanFormatter.toSan(board, validated)
-            val contSan = formatContinuationSan(board, cand.pvMoves.take(5))
+            val contSan = formatContinuationSan(board, cand.pvMoves.take(6))
             val facts = PositionTacticsAnalyzer.analyze(board, validated, viewerColor)
+            val boardAfter = MoveGenerator.applyMove(board, validated)
 
-            val cp = cand.scoreCpFor(viewerColor)
-            val explanation = when (cand.rank) {
-                1 -> "الخيار الأقوى حسب Stockfish (${cand.formatEvaluationArabic(viewerColor)})."
-                else -> {
-                    val diffStr = if (bestCandidateScoreCp != null && cp != null) {
-                        val delta = (bestCandidateScoreCp - cp) / 100.0
-                        if (delta > 0.05) "أقل بـ ${String.format(Locale.US, "%.2f", delta)} بيدق عن الخيار الأول"
-                        else "خيار قريب جداً في القوة من النقلة الأولى"
-                    } else {
-                        "بديل ثانوي"
-                    }
-                    val styleNote = when {
-                        facts.isCastling -> "يركّز على أمان الملك."
-                        facts.isCapture -> "يميل للتبادل أو اللعب التكتيكي."
-                        facts.controlsCenter -> "ينافس على الوسط بأسلوب مختلف."
-                        else -> "يعطي بنية لعب بديلة."
-                    }
-                    "$diffStr — $styleNote"
+            val candCp = cand.scoreCpFor(viewerColor)
+            val candMate = cand.mateInFor(viewerColor)
+            val candComparable = BrilliantMoveDetector.toComparableCp(candCp, candMate)
+            val cpLoss = if (cand.rank == 1) 0 else maxOf(0, bestComparable - candComparable)
+
+            val sacrificedPiece = detectCandidateSacrifice(board, boardAfter, validated, facts, viewerColor)
+            val isVerifiedStrong = analysis.isFinal && cand.depth >= thresholds.minVerificationDepth
+            val isBrilliantCandidate = isVerifiedStrong &&
+                cand.rank == 1 &&
+                cpLoss <= thresholds.brilliantMaxCpLoss &&
+                (candComparable >= -30 || (candMate != null && candMate >= 0)) &&
+                board.fullmoveNumber > 2 &&
+                (
+                    (sacrificedPiece != null && (gap1Vs2 >= 65 || candComparable >= 120)) ||
+                        ((facts.createsFork || facts.createsPin || facts.createsDiscoveredAttack) &&
+                            gap1Vs2 >= 135 && candComparable >= 120 && cand.pvMoves.size >= 4) ||
+                        (!facts.isCapture && !facts.deliversCheck && gap1Vs2 >= 145 && candComparable >= 180)
+                    )
+
+            val moveClass = when {
+                isBrilliantCandidate -> ChessXMoveClass.BRILLIANT
+                cand.rank == 1 && gap1Vs2 >= thresholds.greatMinGapCp && candComparable >= -40 -> ChessXMoveClass.GREAT
+                cand.rank == 1 || cpLoss <= thresholds.bestMaxCpLoss -> ChessXMoveClass.BEST
+                cpLoss <= thresholds.excellentMaxCpLoss -> ChessXMoveClass.EXCELLENT
+                cpLoss < thresholds.inaccuracyThresholdCp -> ChessXMoveClass.GOOD
+                cpLoss < thresholds.mistakeThresholdCp -> ChessXMoveClass.INACCURACY
+                cpLoss < thresholds.blunderThresholdCp -> ChessXMoveClass.MISTAKE
+                else -> ChessXMoveClass.BLUNDER
+            }
+
+            val tacticalNotes = buildList {
+                if (facts.deliversCheckmate) add("كش ملك فوري")
+                else if (candMate != null && candMate > 0) add("مسار كش ملك في $candMate")
+                if (sacrificedPiece != null && moveClass == ChessXMoveClass.BRILLIANT) add("تضحية سليمة بـ ${sacrificedPiece.arabicName}")
+                else if (sacrificedPiece != null && cpLoss <= 80) add("تضحية تكتيكية (${sacrificedPiece.arabicName})")
+                if (facts.createsFork) add("شوكة تكتيكية")
+                if (facts.createsPin) add("ربط قطعة للخصم")
+                if (facts.createsDiscoveredAttack) add("هجوم مكشوف")
+                if (facts.deliversCheck && !facts.deliversCheckmate) add("كش يفرض المبادرة")
+                if (facts.isCapture && facts.capturedType != null) add("أسر ${facts.capturedType.arabicName}")
+                if (facts.isCastling) add("تبييت وتأمين الملك")
+                if (facts.developsMinorPiece) add("انتشار قطعة خفيفة")
+                if (facts.controlsCenter) add("دعم السيطرة على الوسط")
+                if (facts.preventsPreviousThreat) add("إزالة تهديد خطير")
+            }
+
+            val diffText = when {
+                cand.rank == 1 -> "أقوى خيار في حسابات Stockfish (${cand.formatEvaluationArabic(viewerColor)})"
+                cpLoss <= 15 -> "تعادل عملياً مع النقلة الأولى (فارق طفيف جداً)"
+                cpLoss < 50 -> "أقل بـ ${String.format(Locale.US, "%.2f", cpLoss / 100.0)} بيدق عن الأولى"
+                cpLoss < 120 -> "تفقد نحو ${String.format(Locale.US, "%.2f", cpLoss / 100.0)} بيدق — عدم دقة"
+                cpLoss < 250 -> "خطأ واضح يخسر ${String.format(Locale.US, "%.2f", cpLoss / 100.0)} بيدق"
+                else -> "خطأ فادح (بلندر) يهدر ${String.format(Locale.US, "%.2f", cpLoss / 100.0)} بيدق"
+            }
+
+            val reasonSummary = if (tacticalNotes.isNotEmpty()) {
+                tacticalNotes.take(3).joinToString(" · ")
+            } else {
+                if (facts.isEndgame) "تحسين تموضع القطع في نهاية الدور" else "حفاظ على تماسك القطع وبنية البيادق"
+            }
+
+            val styleBadge = when (playStyle) {
+                CoachPlayStyle.BRILLIANT_HUNT -> when {
+                    moveClass == ChessXMoveClass.BRILLIANT -> "مرشحة بريلينت !!"
+                    (sacrificedPiece != null || facts.createsFork || facts.createsPin || facts.createsDiscoveredAttack) && cpLoss <= 75 -> "فكرة تكتيكية !!"
+                    else -> null
                 }
+                CoachPlayStyle.FAST_WIN -> when {
+                    facts.deliversCheckmate || (candMate != null && candMate > 0) -> "حسم سريع ⚡"
+                    (facts.deliversCheck || (facts.isCapture && facts.capturedType != null)) && cpLoss <= 90 -> "ضغط سريع ⚡"
+                    else -> null
+                }
+                CoachPlayStyle.QUIET_SOLID -> when {
+                    !facts.isCapture && !facts.deliversCheck && cpLoss <= 65 && facts.hangingPiecesAfterMove.isEmpty() -> "لعب هادئ وآمن"
+                    else -> null
+                }
+                CoachPlayStyle.BLUNDER_TRAINING -> when {
+                    moveClass == ChessXMoveClass.BLUNDER || moveClass == ChessXMoveClass.MISTAKE -> "بلندر تعليمي ??"
+                    cand.rank == 1 -> "أفضل طريق للعودة"
+                    else -> null
+                }
+                CoachPlayStyle.BALANCED -> if (cand.rank == 1) "الأقوى" else null
             }
 
             CandidateMoveAdvice(
@@ -393,9 +506,118 @@ object ArabicChessCoach {
                 evaluationLabel = cand.formatEvaluationArabic(viewerColor),
                 depth = cand.depth,
                 continuationSan = contSan,
-                explanation = explanation
+                explanation = "${moveClass.symbol} ${moveClass.arabicLabel}: $diffText — $reasonSummary.",
+                classification = moveClass,
+                cpLossVsBest = cpLoss,
+                styleBadgeArabic = styleBadge,
+                isStylePick = false,
+                sacrificedPieceArabic = if (sacrificedPiece != null && cpLoss <= 80) sacrificedPiece.arabicName else null
             )
         }
+    }
+
+    private fun detectCandidateSacrifice(
+        boardBefore: BoardState,
+        boardAfter: BoardState,
+        move: Move,
+        facts: TacticalFacts,
+        moverColor: PieceColor
+    ): PieceType? {
+        val movingPiece = boardBefore.pieceAt(move.from) ?: return null
+        if (movingPiece.type == PieceType.PAWN || movingPiece.type == PieceType.KING) return null
+        val enemy = moverColor.opposite()
+        val attackers = MoveGenerator.getAttackersOf(boardAfter, move.to, enemy)
+        if (attackers.isEmpty()) return null
+        val defenders = MoveGenerator.getAttackersOf(boardAfter, move.to, moverColor)
+        val lowestAttacker = attackers.minOfOrNull {
+            boardAfter.pieceAt(it)?.type?.valueCp ?: 9999
+        } ?: 9999
+        val capturedVal = facts.capturedType?.valueCp ?: 0
+        val risked = movingPiece.type.valueCp - capturedVal
+        val exposed = defenders.isEmpty() || lowestAttacker < movingPiece.type.valueCp || attackers.size > defenders.size
+        return if (exposed && risked >= 180) movingPiece.type else null
+    }
+
+    private data class StyleSelectionResult(
+        val candidates: List<CandidateMoveAdvice>,
+        val stylePick: CandidateMoveAdvice?,
+        val styleAdviceText: String,
+        val comebackPlanText: String?
+    )
+
+    private fun applyPlayStyle(
+        candidates: List<CandidateMoveAdvice>,
+        playStyle: CoachPlayStyle,
+        bestSan: String,
+        isOpponentTurn: Boolean,
+        evalCp: Int?,
+        targetSide: PieceColor
+    ): StyleSelectionResult {
+        if (candidates.isEmpty()) {
+            return StyleSelectionResult(candidates, null, "", null)
+        }
+
+        val picked = when (playStyle) {
+            CoachPlayStyle.BALANCED -> candidates.first()
+            CoachPlayStyle.BRILLIANT_HUNT -> candidates.firstOrNull {
+                it.classification == ChessXMoveClass.BRILLIANT || it.styleBadgeArabic != null
+            } ?: candidates.first()
+            CoachPlayStyle.FAST_WIN -> candidates.firstOrNull {
+                it.styleBadgeArabic != null
+            } ?: candidates.first()
+            CoachPlayStyle.QUIET_SOLID -> candidates.firstOrNull {
+                it.styleBadgeArabic != null
+            } ?: candidates.first()
+            CoachPlayStyle.BLUNDER_TRAINING -> candidates.lastOrNull {
+                it.classification == ChessXMoveClass.BLUNDER ||
+                    it.classification == ChessXMoveClass.MISTAKE ||
+                    it.classification == ChessXMoveClass.INACCURACY
+            } ?: candidates.first()
+        }
+
+        val updated = candidates.map { item ->
+            item.copy(isStylePick = item.uci == picked.uci)
+        }
+
+        val sideWord = if (isOpponentTurn) "الخصم (${targetSide.arabicName})" else "دورك (${targetSide.arabicName})"
+        val styleAdvice = when (playStyle) {
+            CoachPlayStyle.BALANCED ->
+                "وضع أقوى لعب: في $sideWord يوصي Stockfish بـ $bestSan لأنها الأعلى دقة وتقييماً."
+            CoachPlayStyle.BRILLIANT_HUNT ->
+                if (picked.uci != candidates.first().uci || picked.classification == ChessXMoveClass.BRILLIANT || picked.styleBadgeArabic != null) {
+                    "وضع اكسب ببريلينت !!: رُصِدت نقلة حادة/تكتيكية (${picked.san} ${picked.classification.symbol}). تحقق من تفريعتها أدناه قبل اللعب؛ أقوى تقييم رقمي هو $bestSan."
+                } else {
+                    "وضع اكسب ببريلينت !!: لا توجد تضحية سليمة في هذا الموقف حالياً؛ التزم بـ $bestSan لبناء ضغط تكتيكي آمن."
+                }
+            CoachPlayStyle.FAST_WIN ->
+                if (picked.styleBadgeArabic != null) {
+                    "وضع إنهاء سريع: نقلة ${picked.san} تُبقي الضغط عالياً وتسرّع الحسم (${picked.styleBadgeArabic})."
+                } else {
+                    "وضع إنهاء سريع: نقلة $bestSan هي الأسرع لإضعاف دفاعات الخصم وبناء هجوم مباشر."
+                }
+            CoachPlayStyle.QUIET_SOLID ->
+                if (picked.styleBadgeArabic != null) {
+                    "وضع الجيم الهادئ: نقلة ${picked.san} آمنة وتقلل التعقيد مع الحفاظ على استقرار الموقف."
+                } else {
+                    "وضع الجيم الهادئ: الموقف تكتيكي حالياً — نقلة $bestSan تحافظ على أمانك وتمنع أخطاء الخصم."
+                }
+            CoachPlayStyle.BLUNDER_TRAINING ->
+                if (picked.classification == ChessXMoveClass.BLUNDER || picked.classification == ChessXMoveClass.MISTAKE || picked.classification == ChessXMoveClass.INACCURACY) {
+                    "وضع بلندرات وتعلم العودة: نقلة ${picked.san} (${picked.classification.symbol}) مثال تعليمي لخطأ يكلف ${String.format(Locale.US, "%.2f", picked.cpLossVsBest / 100.0)} بيدق — جرّبها في التدريب ثم استخدم «أفضل طريق للعودة» ($bestSan) لتتعلم كيف تفوز رغم التأخر!"
+                } else {
+                    "وضع بلندرات وتعلم العودة: كل البدائل العليا هنا متقاربة؛ يمكنك العودة لآخر بلندر في السجل أو تفعيل عمق MultiPV = 5 لمشاهدة أخطاء تعليمية."
+                }
+        }
+
+        val comebackText = when {
+            playStyle == CoachPlayStyle.BLUNDER_TRAINING ->
+                "خطة العودة والفوز: ركّز على منع أي كشات مجانية، ثم العب النقلة الأكثر نشاطاً ($bestSan) لصناعة تهديدات مضادة واستغلال أخطاء الخصم في نهاية الدور."
+            evalCp != null && evalCp <= -150 ->
+                "خطة العودة للمباراة: أنت متأخر في التقييم الآن — التزم بـ $bestSan لإبقاء القطع نشطة وتجنب تبديل الوزراء إن أمكن، وانتظر فرصة شوكة أو بلندر من الخصم."
+            else -> null
+        }
+
+        return StyleSelectionResult(updated, picked, styleAdvice, comebackText)
     }
 
     private fun formatContinuationSan(startBoard: BoardState, pvMoves: List<String>): String {

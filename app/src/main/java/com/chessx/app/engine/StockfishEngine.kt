@@ -33,8 +33,9 @@ class StockfishEngine(private val context: Context) {
     private var writer: BufferedWriter? = null
     private var reader: BufferedReader? = null
 
-    private var configuredThreads: Int = 2
-    private var configuredHashMb: Int = 16
+    private var configuredThreads: Int = 4
+    private var configuredHashMb: Int = 64
+    private var configuredMultiPv: Int = UciSessionCoordinator.DEFAULT_MULTI_PV
 
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Idle)
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
@@ -59,12 +60,18 @@ class StockfishEngine(private val context: Context) {
             pendingWaiters.remove(searchId)?.complete(
                 Result.failure(CancellationException("تم إيقاف التحليل أو استبداله بموقف أحدث"))
             )
-        }
+        },
+        initialMultiPv = configuredMultiPv
     )
 
-    fun initialize(threads: Int = 2, hashMb: Int = 16) {
-        configuredThreads = threads.coerceIn(1, 4)
-        configuredHashMb = hashMb.coerceIn(8, 64)
+    fun initialize(
+        threads: Int = 4,
+        hashMb: Int = 64,
+        multiPv: Int = UciSessionCoordinator.DEFAULT_MULTI_PV
+    ) {
+        configuredThreads = threads.coerceIn(1, 8)
+        configuredHashMb = hashMb.coerceIn(16, 256)
+        configuredMultiPv = multiPv.coerceIn(1, 5)
         if (isStarted.get() && process?.isAlive == true) return
 
         scope.launch {
@@ -75,16 +82,22 @@ class StockfishEngine(private val context: Context) {
         }
     }
 
-    fun updateOptions(threads: Int, hashMb: Int) {
-        val safeThreads = threads.coerceIn(1, 4)
-        val safeHash = hashMb.coerceIn(8, 64)
+    fun updateOptions(
+        threads: Int,
+        hashMb: Int,
+        multiPv: Int = configuredMultiPv
+    ) {
+        val safeThreads = threads.coerceIn(1, 8)
+        val safeHash = hashMb.coerceIn(16, 256)
+        val safeMp = multiPv.coerceIn(1, 5)
         configuredThreads = safeThreads
         configuredHashMb = safeHash
+        configuredMultiPv = safeMp
 
         scope.launch {
             ioMutex.withLock {
                 if (process?.isAlive == true) {
-                    coordinator.updateOptions(safeThreads, safeHash)
+                    coordinator.updateOptions(safeThreads, safeHash, safeMp)
                 }
             }
         }
@@ -215,7 +228,7 @@ class StockfishEngine(private val context: Context) {
             isStarted.set(true)
 
             startReaderLoop(proc, reader!!)
-            coordinator.startHandshake(configuredThreads, configuredHashMb)
+            coordinator.startHandshake(configuredThreads, configuredHashMb, configuredMultiPv)
         } catch (e: Exception) {
             isStarted.set(false)
             _status.value = EngineStatus.Error(

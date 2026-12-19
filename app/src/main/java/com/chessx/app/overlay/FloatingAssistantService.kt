@@ -36,9 +36,13 @@ import com.chessx.app.R
 import com.chessx.app.chess.Move
 import com.chessx.app.chess.PieceColor
 import com.chessx.app.chess.PieceType
+import com.chessx.app.coach.ChessXMoveClass
+import com.chessx.app.coach.CoachPlayStyle
 import com.chessx.app.data.ChessUiState
 import com.chessx.app.data.ChessXController
+import com.chessx.app.engine.AnalysisMode
 import com.chessx.app.engine.EngineStatus
+import com.chessx.app.ui.board.CandidateBoardArrow
 import com.chessx.app.ui.board.ChessBoardView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,12 +69,16 @@ class FloatingAssistantService : Service() {
     private var evalBadgeText: TextView? = null
     private var bestMoveHeaderText: TextView? = null
     private var coachBestMoveText: TextView? = null
+    private var coachStyleText: TextView? = null
     private var coachWhyText: TextView? = null
     private var coachThreatText: TextView? = null
     private var coachReplyText: TextView? = null
     private var coachPlanText: TextView? = null
+    private var coachCandidatesContainer: LinearLayout? = null
     private var statusBannerText: TextView? = null
     private var colorSwitchButton: TextView? = null
+    private var styleCycleButton: TextView? = null
+    private var comebackButton: TextView? = null
     private var undoButton: TextView? = null
     private var promotionBar: LinearLayout? = null
 
@@ -526,7 +534,29 @@ class FloatingAssistantService : Service() {
         actionsRow.addView(pasteBtn, LinearLayout.LayoutParams(0, dp(30), 1.1f))
         root.addView(actionsRow)
 
-        // 7. Coach Feedback & 5-Point Arabic Analysis Scroll Card
+        // 6b. Play style goal cycle & comeback recovery row
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val styleBtn = makeHeaderActionButton("أسلوب: أقوى لعب", "#1A2740", "#93C5FD") {
+            val styles = CoachPlayStyle.entries
+            val currentIdx = styles.indexOf(controller.uiState.value.settings.playStyle).coerceAtLeast(0)
+            val nextStyle = styles[(currentIdx + 1) % styles.size]
+            controller.setPlayStyle(nextStyle)
+        }
+        styleCycleButton = styleBtn
+        styleRow.addView(styleBtn, LinearLayout.LayoutParams(0, dp(28), 1.5f).apply { marginEnd = dp(4) })
+
+        val comebackBtn = makeHeaderActionButton("رجوع لأكبر خطأ", "#3B1920", "#FCA5A5") {
+            controller.jumpToWorstBlunderForComeback()
+        }
+        comebackBtn.visibility = View.GONE
+        comebackButton = comebackBtn
+        styleRow.addView(comebackBtn, LinearLayout.LayoutParams(0, dp(28), 1f))
+        root.addView(styleRow)
+
+        // 7. Coach Feedback & MultiPV-5 Arabic Analysis Scroll Card
         val statusBanner = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#FBBF24"))
@@ -548,22 +578,30 @@ class FloatingAssistantService : Service() {
             orientation = LinearLayout.VERTICAL
         }
 
-        bestMoveHeaderText = makeCoachLabel("#E2B94B", 13f, bold = true)
-        coachBestMoveText = makeCoachLabel("#F8FAFC", 11.5f, bold = false)
-        coachWhyText = makeCoachLabel("#CBD5E1", 11.5f, bold = false)
-        coachThreatText = makeCoachLabel("#FCA5A5", 11.5f, bold = false)
-        coachReplyText = makeCoachLabel("#93C5FD", 11.5f, bold = false)
-        coachPlanText = makeCoachLabel("#86EFAC", 11.5f, bold = false)
+        bestMoveHeaderText = makeCoachLabel("#E2B94B", 12.5f, bold = true)
+        coachBestMoveText = makeCoachLabel("#F8FAFC", 11f, bold = false)
+        coachStyleText = makeCoachLabel("#93C5FD", 11f, bold = false)
+        coachWhyText = makeCoachLabel("#CBD5E1", 11f, bold = false)
+        coachThreatText = makeCoachLabel("#FCA5A5", 11f, bold = false)
+        coachReplyText = makeCoachLabel("#93C5FD", 11f, bold = false)
+        coachPlanText = makeCoachLabel("#86EFAC", 11f, bold = false)
+        val candidatesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        coachCandidatesContainer = candidatesBox
 
         coachContent.addView(bestMoveHeaderText)
         coachContent.addView(coachBestMoveText)
+        coachContent.addView(coachStyleText)
         coachContent.addView(coachWhyText)
         coachContent.addView(coachThreatText)
         coachContent.addView(coachReplyText)
         coachContent.addView(coachPlanText)
+        coachContent.addView(candidatesBox)
         coachScroll.addView(coachContent)
 
-        val scrollHeight = (dm.heightPixels * 0.22f).toInt().coerceIn(dp(120), dp(220))
+        val scrollHeight = (dm.heightPixels * 0.25f).toInt().coerceIn(dp(135), dp(260))
         root.addView(
             coachScroll,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, scrollHeight)
@@ -625,9 +663,24 @@ class FloatingAssistantService : Service() {
 
     private fun renderUiState(state: ChessUiState) {
         val boardView = chessBoardView ?: return
-        val showArrow = state.settings.showBestMoveArrow &&
-            (state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW || state.board.sideToMove == state.playerColor)
-        val bestMove = if (showArrow) {
+        val allowAnySide = state.analysisMode == AnalysisMode.REVIEW || state.settings.analyzeOpponentMoves
+        val showArrows = state.settings.showBestMoveArrow &&
+            (allowAnySide || state.board.sideToMove == state.playerColor)
+        val advice = state.advice
+        val primaryUci = state.selectedCandidateUci ?: advice?.stylePickUci ?: state.analysis?.bestMoveUci
+        val boardCandidateArrows = if (showArrows && advice != null) {
+            advice.candidateMoves.mapNotNull { cand ->
+                val mv = Move.fromUci(cand.uci) ?: return@mapNotNull null
+                CandidateBoardArrow(
+                    move = mv,
+                    moveClass = cand.classification,
+                    isPrimary = cand.uci == primaryUci
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val bestMove = if (showArrows && boardCandidateArrows.isEmpty()) {
             state.analysis?.let { Move.fromUci(it.bestMoveUci) }
         } else {
             null
@@ -642,22 +695,30 @@ class FloatingAssistantService : Service() {
             bestMoveArrow = bestMove,
             showCoordinates = state.settings.showCoordinates,
             isInCheck = state.isInCheck,
-            highlightedClass = state.currentMoveEvaluation?.classification
+            highlightedClass = state.currentMoveEvaluation?.classification,
+            candidateArrows = boardCandidateArrows,
+            showAllMoveMarks = state.settings.showAllMoveMarks
         )
 
         promotionBar?.visibility = if (state.pendingPromotion != null) View.VISIBLE else View.GONE
         undoButton?.isEnabled = state.canUndo
         undoButton?.alpha = if (state.canUndo) 1f else 0.45f
         colorSwitchButton?.text = "لوني: ${state.playerColor.arabicName}"
+        styleCycleButton?.text = "أسلوب: ${state.settings.playStyle.shortChipLabel}"
+
+        val hasBlunder = state.moveClassifications.values.any {
+            it.classification == ChessXMoveClass.BLUNDER || it.classification == ChessXMoveClass.MISTAKE
+        }
+        comebackButton?.visibility = if (hasBlunder) View.VISIBLE else View.GONE
 
         turnBadgeText?.text = when {
             state.gameResult.isTerminal -> state.gameResult.arabicDescription
-            state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW -> "مراجعة: ${state.board.sideToMove.arabicName}"
+            state.analysisMode == AnalysisMode.REVIEW -> "مراجعة: ${state.board.sideToMove.arabicName}"
             state.board.sideToMove == state.playerColor -> "دورك الآن (${state.playerColor.arabicName})"
             else -> "دور الخصم (${state.board.sideToMove.arabicName})"
         }
 
-        val viewerColor = if (state.analysisMode == com.chessx.app.engine.AnalysisMode.REVIEW) {
+        val viewerColor = if (allowAnySide) {
             state.board.sideToMove
         } else {
             state.playerColor
@@ -674,11 +735,22 @@ class FloatingAssistantService : Service() {
         val moveEval = state.currentMoveEvaluation
         if (!state.feedbackMessage.isNullOrBlank()) {
             statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.setTextColor(Color.parseColor("#FBBF24"))
             statusBannerText?.text = state.feedbackMessage
-        } else if (moveEval?.classification == com.chessx.app.coach.ChessXMoveClass.BRILLIANT) {
+        } else if (moveEval?.classification == ChessXMoveClass.BRILLIANT) {
             statusBannerText?.visibility = View.VISIBLE
             statusBannerText?.setTextColor(Color.parseColor("#22D3EE"))
             statusBannerText?.text = "!! نقلة عبقرية (${moveEval.moveSan}) — ${moveEval.reasonType?.arabicTitle ?: "تكتيك دقيق"}"
+        } else if (moveEval?.classification == ChessXMoveClass.BLUNDER) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.setTextColor(Color.parseColor("#FCA5A5"))
+            val actor = if (moveEval.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
+            statusBannerText?.text = "?? خطأ فادح من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}"
+        } else if (moveEval?.classification == ChessXMoveClass.MISTAKE) {
+            statusBannerText?.visibility = View.VISIBLE
+            statusBannerText?.setTextColor(Color.parseColor("#FDBA74"))
+            val actor = if (moveEval.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
+            statusBannerText?.text = "? خطأ من $actor (${moveEval.moveSan}): ${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}"
         } else if (state.engineStatus is EngineStatus.Error) {
             statusBannerText?.visibility = View.VISIBLE
             statusBannerText?.setTextColor(Color.parseColor("#FBBF24"))
@@ -687,46 +759,177 @@ class FloatingAssistantService : Service() {
             statusBannerText?.visibility = View.GONE
         }
 
-        val advice = state.advice
+        val candidatesBox = coachCandidatesContainer
+        candidatesBox?.removeAllViews()
+
+        val lastMoveSummary = moveEval?.let {
+            val actorLabel = if (it.moverColor == state.playerColor) "نقلتك" else "نقلة الخصم"
+            "$actorLabel ${it.moveSan}: ${it.classification.symbol} ${it.classification.arabicLabel} (${it.evalBeforeLabel} ← ${it.evalAfterLabel})"
+        }
+
         when {
             state.gameResult.isTerminal -> {
                 bestMoveHeaderText?.text = state.gameResult.arabicDescription
-                coachBestMoveText?.text = "اضغط على (إعادة) لبدء تدريب جديد."
-                coachWhyText?.text = ""
+                coachBestMoveText?.text = lastMoveSummary ?: "اضغط على (إعادة) لبدء تدريب جديد."
+                coachStyleText?.visibility = View.GONE
+                coachWhyText?.text = moveEval?.whyExceptionalArabic ?: ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""
                 coachPlanText?.text = ""
             }
-            state.analysisMode != com.chessx.app.engine.AnalysisMode.REVIEW && state.board.sideToMove != state.playerColor -> {
-                bestMoveHeaderText?.text = if (moveEval != null) {
-                    "النقلة السابقة ${moveEval.moveSan}: ${moveEval.classification.symbol} ${moveEval.classification.arabicLabel}"
-                } else {
-                    "في انتظار نقلة الخصم"
-                }
+            !allowAnySide && state.board.sideToMove != state.playerColor -> {
+                bestMoveHeaderText?.text = lastMoveSummary ?: "في انتظار نقلة الخصم"
                 coachBestMoveText?.text = moveEval?.whyExceptionalArabic
-                    ?: "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). حرّك نقلة الخصم على الرقعة لبدء التحليل."
+                    ?: "ChessX يوصي بالنقلات للونك فقط (${state.playerColor.arabicName}). فعّل (تحليل دور الخصم) من الإعدادات لرؤية تحليل الخصم."
+                coachStyleText?.visibility = View.GONE
                 coachWhyText?.text = moveEval?.tacticalContinuationSan?.takeIf { it.isNotBlank() }?.let { "التفريعة: $it" } ?: ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""
                 coachPlanText?.text = ""
             }
             advice != null -> {
-                val candSummary = advice.candidateMoves.joinToString(" | ") { "${it.rank}.${it.san}(${it.evaluationLabel})" }
-                val classTag = moveEval?.let { " | آخر نقلة: ${it.moveSan} ${it.classification.symbol}" } ?: ""
-                bestMoveHeaderText?.text = "أفضل نقلة: ${advice.bestMoveSan} · ${advice.status.arabicLabel}$classTag"
-                coachBestMoveText?.text = "${advice.bestMoveText}${if (!advice.changeReason.isNullOrBlank()) "\n${advice.changeReason}" else ""}"
-                coachWhyText?.text = "لماذا؟ ${advice.whyBetterText}\nأفضل 3 بدائل: $candSummary"
+                val turnPrefix = if (advice.isOpponentTurn) {
+                    "تحليل دور الخصم (${advice.sideToMove.arabicName})"
+                } else {
+                    "أفضل نقلة"
+                }
+                val recMark = "${advice.recommendedClassification.symbol} ${advice.recommendedClassification.arabicLabel}"
+                bestMoveHeaderText?.text = "$turnPrefix: ${advice.bestMoveSan} [$recMark] · ${advice.status.arabicLabel}"
+
+                coachBestMoveText?.text = buildString {
+                    if (lastMoveSummary != null) {
+                        append(lastMoveSummary)
+                        append("\n")
+                    }
+                    append(advice.bestMoveText)
+                    if (!advice.changeReason.isNullOrBlank()) {
+                        append("\n")
+                        append(advice.changeReason)
+                    }
+                }
+
+                val styleLines = buildList {
+                    if (advice.styleAdviceText.isNotBlank()) {
+                        add("${advice.playStyle.arabicTitle}: ${advice.styleAdviceText}")
+                    }
+                    if (!advice.comebackPlanText.isNullOrBlank()) {
+                        add("خطة العودة: ${advice.comebackPlanText}")
+                    }
+                }
+                if (styleLines.isNotEmpty()) {
+                    coachStyleText?.visibility = View.VISIBLE
+                    coachStyleText?.text = styleLines.joinToString("\n")
+                } else {
+                    coachStyleText?.visibility = View.GONE
+                }
+
+                coachWhyText?.text = "لماذا؟ ${advice.whyBetterText}"
                 coachThreatText?.text = if (advice.tacticalWarnings.isNotEmpty()) {
                     "تحذيرات الأمان: ${advice.tacticalWarnings.joinToString(" • ")}"
                 } else {
                     "الأمان التكتيكي: ${advice.threatText}"
                 }
-                coachReplyText?.text = "رد الخصم المتوقع: ${advice.opponentReplySan ?: "—"} — ${advice.opponentReplyWhyStrong}"
-                coachPlanText?.text = "نقلتي التالية: ${advice.myNextMoveSan ?: "—"} · ${advice.followUpPlanText}\nالخطة: ${advice.longTermPlanText}"
+                val replyPrefix = if (advice.isOpponentTurn) "ردك الأقوى المتوقع" else "رد الخصم المتوقع"
+                coachReplyText?.text = "$replyPrefix: ${advice.opponentReplySan ?: "—"} — ${advice.opponentReplyWhyStrong}"
+                coachPlanText?.text = "المتابعة: ${advice.myNextMoveSan ?: "—"} · ${advice.followUpPlanText}\nالخطة: ${advice.longTermPlanText}"
+
+                if (candidatesBox != null && advice.candidateMoves.isNotEmpty()) {
+                    val sectionTitle = makeCoachLabel("#E2B94B", 11.5f, bold = true).apply {
+                        text = "أفضل ${advice.candidateMoves.size} نقلات مرشحة (اضغط لرسم السهم):"
+                        setPadding(0, dp(4), 0, dp(2))
+                    }
+                    candidatesBox.addView(sectionTitle)
+
+                    for (cand in advice.candidateMoves) {
+                        val isSelected = cand.uci == primaryUci
+                        val badgeHex = cand.classification.badgeHex
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(7), dp(5), dp(7), dp(5))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(7).toFloat()
+                                setColor(Color.parseColor(if (isSelected) "#192942" else "#0B1322"))
+                                setStroke(
+                                    dp(1),
+                                    Color.parseColor(if (isSelected) badgeHex else "#1E293B")
+                                )
+                            }
+                            setOnClickListener {
+                                controller.selectCandidatePreview(cand.uci)
+                            }
+                        }
+
+                        val headerRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        val moveTitle = TextView(this).apply {
+                            text = "${cand.rank}. ${cand.san} (${cand.evaluationLabel})"
+                            setTextColor(Color.parseColor("#F8FAFC"))
+                            textSize = 11f
+                            setTypeface(typeface, Typeface.BOLD)
+                        }
+                        headerRow.addView(moveTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                        val badgeView = TextView(this).apply {
+                            text = "${cand.classification.symbol} ${cand.classification.arabicLabel}"
+                            setTextColor(Color.parseColor(badgeHex))
+                            textSize = 10f
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(dp(5), dp(1), dp(5), dp(1))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(5).toFloat()
+                                setColor(Color.parseColor("#162033"))
+                            }
+                        }
+                        headerRow.addView(badgeView)
+                        card.addView(headerRow)
+
+                        if (!cand.styleBadgeArabic.isNullOrBlank()) {
+                            val styleTag = TextView(this).apply {
+                                text = cand.styleBadgeArabic
+                                setTextColor(Color.parseColor("#93C5FD"))
+                                textSize = 9.5f
+                                setPadding(0, dp(1), 0, 0)
+                            }
+                            card.addView(styleTag)
+                        }
+
+                        if (cand.continuationSan.isNotBlank()) {
+                            val pvLine = TextView(this).apply {
+                                text = cand.continuationSan
+                                setTextColor(Color.parseColor("#94A3B8"))
+                                textSize = 9.5f
+                                setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
+                                setPadding(0, dp(1), 0, 0)
+                            }
+                            card.addView(pvLine)
+                        }
+
+                        val explain = TextView(this).apply {
+                            text = cand.explanation
+                            setTextColor(Color.parseColor("#CBD5E1"))
+                            textSize = 10.5f
+                            setPadding(0, dp(2), 0, 0)
+                        }
+                        card.addView(explain)
+
+                        candidatesBox.addView(
+                            card,
+                            LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                bottomMargin = dp(4)
+                            }
+                        )
+                    }
+                }
             }
             state.engineStatus is EngineStatus.Error -> {
                 bestMoveHeaderText?.text = "تعذّر تشغيل Stockfish"
                 coachBestMoveText?.text = state.engineStatus.arabicMessage
+                coachStyleText?.visibility = View.GONE
                 coachWhyText?.text = ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""
@@ -734,7 +937,8 @@ class FloatingAssistantService : Service() {
             }
             else -> {
                 bestMoveHeaderText?.text = "جاري تحليل الموقف عبر Stockfish..."
-                coachBestMoveText?.text = "تظهر التوصية المبدئية فور وصول المحرك لأول عمق مستقر."
+                coachBestMoveText?.text = lastMoveSummary ?: "تظهر التوصية المبدئية فور وصول المحرك لأول عمق مستقر."
+                coachStyleText?.visibility = View.GONE
                 coachWhyText?.text = ""
                 coachThreatText?.text = ""
                 coachReplyText?.text = ""

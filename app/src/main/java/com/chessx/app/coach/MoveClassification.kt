@@ -30,6 +30,42 @@ enum class BrilliantReasonType(val arabicTitle: String) {
     POSITIONAL_BREAKTHROUGH("اختراق موضعي حاسم بفكرة عميقة")
 }
 
+/**
+ * Coaching play style goals that re-rank and explain Stockfish MultiPV candidates
+ * without ever hiding or falsifying Stockfish's true #1 evaluation.
+ */
+enum class CoachPlayStyle(
+    val arabicTitle: String,
+    val shortChipLabel: String,
+    val arabicDescription: String
+) {
+    BALANCED(
+        "أقوى لعب متوازن",
+        "أقوى لعب",
+        "يرشّح أقوى نقلة حسب Stockfish بدقة عالية."
+    ),
+    BRILLIANT_HUNT(
+        "اكسب بنقلة عبقرية !!",
+        "بريلينت !!",
+        "يبحث عن التضحيات السليمة والتراكيب التكتيكية الخارقة للفوز بأسلوب مبدع."
+    ),
+    FAST_WIN(
+        "إنهاء الجيم بسرعة",
+        "فوز سريع",
+        "يركّز على الكشات ومسارات كش ملك والضغط المباشر لحسم الدور سريعاً."
+    ),
+    QUIET_SOLID(
+        "جيم هادئ وصلب",
+        "جيم هادئ",
+        "يفضّل النقلات الآمنة والموضعية وتقليل المخاطر مع تأمين الملك."
+    ),
+    BLUNDER_TRAINING(
+        "بلندرات وتعلم العودة",
+        "بلندرات وعودة",
+        "يعرض أخطاءً فادحة تعليمياً (??) مع خطة العودة والفوز من الموقف الصعب."
+    )
+}
+
 data class MoveClassificationThresholds(
     val minVerificationDepth: Int = 10,
     val brilliantMaxCpLoss: Int = 30,

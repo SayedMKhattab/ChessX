@@ -33,14 +33,15 @@ class UciSessionCoordinator(
     private val transport: UciTransport,
     private val onStatusChanged: (EngineStatus) -> Unit,
     private val onAnalysisChanged: (EngineAnalysis?) -> Unit,
-    private val onSearchCancelled: (Long) -> Unit = {}
+    private val onSearchCancelled: (Long) -> Unit = {},
+    initialMultiPv: Int = DEFAULT_MULTI_PV
 ) {
     private val lock = Any()
 
     private var engineName: String = "Stockfish"
-    private var threads: Int = 2
-    private var hashMb: Int = 16
-    private val multiPvCount: Int = 3
+    private var threads: Int = 4
+    private var hashMb: Int = 64
+    private var multiPvCount: Int = initialMultiPv.coerceIn(1, 5)
 
     private var uciInitialized = false
     private var engineReady = false
@@ -58,10 +59,11 @@ class UciSessionCoordinator(
     private var lastPublishedChangeReason: String? = null
     private var lastPreviousMoveUci: String? = null
 
-    fun startHandshake(threads: Int, hashMb: Int) {
+    fun startHandshake(threads: Int, hashMb: Int, multiPv: Int = this.multiPvCount) {
         synchronized(lock) {
-            this.threads = threads.coerceIn(1, 4)
-            this.hashMb = hashMb.coerceIn(8, 64)
+            this.threads = threads.coerceIn(1, 8)
+            this.hashMb = hashMb.coerceIn(16, 256)
+            this.multiPvCount = multiPv.coerceIn(1, 5)
             uciInitialized = false
             engineReady = false
             activeSearch?.let { onSearchCancelled(it.searchId) }
@@ -74,13 +76,15 @@ class UciSessionCoordinator(
         }
     }
 
-    fun updateOptions(threads: Int, hashMb: Int) {
-        val safeT = threads.coerceIn(1, 4)
-        val safeH = hashMb.coerceIn(8, 64)
+    fun updateOptions(threads: Int, hashMb: Int, multiPv: Int = this.multiPvCount) {
+        val safeT = threads.coerceIn(1, 8)
+        val safeH = hashMb.coerceIn(16, 256)
+        val safeMp = multiPv.coerceIn(1, 5)
         synchronized(lock) {
-            if (safeT == this.threads && safeH == this.hashMb) return
+            if (safeT == this.threads && safeH == this.hashMb && safeMp == this.multiPvCount) return
             this.threads = safeT
             this.hashMb = safeH
+            this.multiPvCount = safeMp
             if (!uciInitialized) return
             if (activeSearch != null && !stoppingActiveSearch) {
                 stoppingActiveSearch = true
@@ -89,6 +93,7 @@ class UciSessionCoordinator(
             engineReady = false
             transport.sendCommand("setoption name Threads value $safeT")
             transport.sendCommand("setoption name Hash value $safeH")
+            transport.sendCommand("setoption name MultiPV value $safeMp")
             transport.sendCommand("isready")
         }
     }
@@ -110,8 +115,8 @@ class UciSessionCoordinator(
                 fen = normalizedFen,
                 board = parsedBoard,
                 mode = mode,
-                targetDepth = targetDepth.coerceIn(6, 24),
-                moveTimeMs = moveTimeMs.coerceIn(400L, 20000L)
+                targetDepth = targetDepth.coerceIn(6, 28),
+                moveTimeMs = moveTimeMs.coerceIn(400L, 30000L)
             )
 
             // Reset UI output immediately so old board moves never stay displayed
@@ -168,6 +173,9 @@ class UciSessionCoordinator(
                 transport.sendCommand("setoption name Threads value $threads")
                 transport.sendCommand("setoption name Hash value $hashMb")
                 transport.sendCommand("setoption name MultiPV value $multiPvCount")
+                transport.sendCommand("setoption name UCI_LimitStrength value false")
+                transport.sendCommand("setoption name Skill Level value 20")
+                transport.sendCommand("setoption name Move Overhead value 10")
                 transport.sendCommand("isready")
                 return
             }
@@ -202,18 +210,22 @@ class UciSessionCoordinator(
 
                 currentCandidates[info.multiPv] = info
 
-                // Emit stable updates once depth >= 4 and PV1 for this depth is present
+                // Emit stable updates once depth >= 4 and PV1 for this depth is present; also update when PV2..PV5 finish at same depth
                 val pv1 = currentCandidates[1] ?: return
                 val minPublishDepth = if (current.mode == AnalysisMode.QUICK) 4 else 5
-                if (info.multiPv == 1 && pv1.depth >= minPublishDepth && pv1.depth >= highestPublishedDepth) {
+                val isPv1Advance = info.multiPv == 1 && pv1.depth >= minPublishDepth && pv1.depth >= highestPublishedDepth
+                val isSecondaryFill = info.multiPv in 2..multiPvCount && pv1.depth >= minPublishDepth && info.depth >= pv1.depth
+                if (isPv1Advance || isSecondaryFill) {
                     publishSnapshotLocked(current, isFinal = false, overrideBestUci = null)
-                    onStatusChanged(
-                        EngineStatus.Analyzing(
-                            engineName = engineName,
-                            depth = pv1.depth,
-                            nodes = pv1.nodes ?: 0L
+                    if (isPv1Advance) {
+                        onStatusChanged(
+                            EngineStatus.Analyzing(
+                                engineName = engineName,
+                                depth = pv1.depth,
+                                nodes = pv1.nodes ?: 0L
+                            )
                         )
-                    )
+                    }
                 }
                 return
             }
@@ -397,6 +409,8 @@ class UciSessionCoordinator(
     }
 
     companion object {
+        const val DEFAULT_MULTI_PV = 5
+
         fun validatePvLegality(startBoard: BoardState, rawMoves: List<String>): List<String> {
             val result = mutableListOf<String>()
             var board = startBoard

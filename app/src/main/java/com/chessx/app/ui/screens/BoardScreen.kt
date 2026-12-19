@@ -53,11 +53,13 @@ import com.chessx.app.chess.PieceColor
 import com.chessx.app.chess.PieceType
 import com.chessx.app.chess.Square
 import com.chessx.app.coach.ChessXMoveClass
+import com.chessx.app.coach.CoachPlayStyle
 import com.chessx.app.coach.MoveEvaluationRecord
 import com.chessx.app.data.ChessUiState
 import com.chessx.app.engine.AnalysisMode
 import com.chessx.app.engine.EngineStatus
 import com.chessx.app.engine.RecommendationStatus
+import com.chessx.app.ui.board.CandidateBoardArrow
 import com.chessx.app.ui.board.ChessBoardView
 import com.chessx.app.ui.theme.ChessXBorder
 import com.chessx.app.ui.theme.ChessXCrimson
@@ -77,6 +79,9 @@ fun BoardScreen(
     onUndo: () -> Unit,
     onRestartWithColorPrompt: () -> Unit,
     onSelectMode: (AnalysisMode) -> Unit,
+    onSelectPlayStyle: (CoachPlayStyle) -> Unit,
+    onSelectCandidatePreview: (String?) -> Unit,
+    onJumpToWorstBlunder: () -> Unit,
     onRequestDeeper: () -> Unit,
     onStepBackward: () -> Unit,
     onStepForward: () -> Unit,
@@ -122,6 +127,41 @@ fun BoardScreen(
                 ) {
                     Text(
                         text = mode.arabicName,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Coaching Play Style Selector (Balanced / Brilliant Hunt / Fast Win / Quiet / Blunder Comeback)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CoachPlayStyle.entries.forEach { style ->
+                val selected = state.settings.playStyle == style
+                val accentColor = when (style) {
+                    CoachPlayStyle.BRILLIANT_HUNT -> Color(0xFF22D3EE)
+                    CoachPlayStyle.FAST_WIN -> Color(0xFFF97316)
+                    CoachPlayStyle.QUIET_SOLID -> Color(0xFF4ADE80)
+                    CoachPlayStyle.BLUNDER_TRAINING -> Color(0xFFEF4444)
+                    CoachPlayStyle.BALANCED -> ChessXGold
+                }
+                OutlinedButton(
+                    onClick = { onSelectPlayStyle(style) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selected) accentColor else ChessXBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) accentColor.copy(alpha = 0.18f) else ChessXSurface,
+                        contentColor = if (selected) accentColor else ChessXTextSecondary
+                    )
+                ) {
+                    Text(
+                        text = style.shortChipLabel,
                         fontSize = 11.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
@@ -199,9 +239,25 @@ fun BoardScreen(
                     }
                 },
                 update = { boardView ->
-                    val showArrow = state.settings.showBestMoveArrow &&
-                        (state.analysisMode == AnalysisMode.REVIEW || state.board.sideToMove == state.playerColor)
-                    val arrowMove = if (showArrow) {
+                    val showArrows = state.settings.showBestMoveArrow &&
+                        (state.analysisMode == AnalysisMode.REVIEW ||
+                            state.settings.analyzeOpponentMoves ||
+                            state.board.sideToMove == state.playerColor)
+                    val currentAdvice = state.advice
+                    val primaryUci = state.selectedCandidateUci ?: currentAdvice?.stylePickUci ?: state.analysis?.bestMoveUci
+                    val boardCandidateArrows = if (showArrows && currentAdvice != null) {
+                        currentAdvice.candidateMoves.mapNotNull { cand ->
+                            val mv = Move.fromUci(cand.uci) ?: return@mapNotNull null
+                            CandidateBoardArrow(
+                                move = mv,
+                                moveClass = cand.classification,
+                                isPrimary = cand.uci == primaryUci
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val arrowMove = if (showArrows && boardCandidateArrows.isEmpty()) {
                         state.analysis?.let { Move.fromUci(it.bestMoveUci) }
                     } else {
                         null
@@ -216,7 +272,9 @@ fun BoardScreen(
                         bestMoveArrow = arrowMove,
                         showCoordinates = state.settings.showCoordinates,
                         isInCheck = state.isInCheck,
-                        highlightedClass = state.currentMoveEvaluation?.classification
+                        highlightedClass = state.currentMoveEvaluation?.classification,
+                        candidateArrows = boardCandidateArrows,
+                        showAllMoveMarks = state.settings.showAllMoveMarks
                     )
                 }
             )
@@ -331,7 +389,7 @@ fun BoardScreen(
             Text(text = notice, color = ChessXGold, fontSize = 12.sp)
         }
 
-        // Move History Strip with ChessX Move Classifications
+        // Move History Strip with ALL ChessX Move Classifications (for both White & Black)
         if (state.activeMoveHistory.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -346,44 +404,65 @@ fun BoardScreen(
                 moves.forEachIndexed { plyIdx, executed ->
                     val prefix = if (plyIdx % 2 == 0) "${(plyIdx / 2) + 1}." else ""
                     val evalRec = state.moveClassifications[plyIdx]
-                    val sym = evalRec?.classification?.takeIf {
-                        it != ChessXMoveClass.GOOD && it != ChessXMoveClass.NEEDS_DEEPER
-                    }?.symbol ?: ""
+                    val sym = evalRec?.classification?.let { cls ->
+                        if (state.settings.showAllMoveMarks || (cls != ChessXMoveClass.GOOD && cls != ChessXMoveClass.NEEDS_DEEPER)) {
+                            cls.symbol
+                        } else {
+                            ""
+                        }
+                    } ?: ""
                     val chipColor = evalRec?.let {
                         Color(android.graphics.Color.parseColor(it.classification.badgeHex))
                     } ?: ChessXTextSecondary
                     val isCurrent = plyIdx == state.currentMoveIndex - 1
 
-                    Text(
-                        text = "$prefix${executed.san}$sym",
-                        color = if (isCurrent) ChessXGold else chipColor,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (evalRec?.classification == ChessXMoveClass.BRILLIANT || isCurrent) {
-                            FontWeight.Bold
-                        } else {
-                            FontWeight.Normal
-                        },
-                        fontSize = 12.sp,
+                    Row(
                         modifier = Modifier
                             .background(
-                                if (evalRec?.classification == ChessXMoveClass.BRILLIANT) {
-                                    Color(0xFF22D3EE).copy(alpha = 0.16f)
-                                } else {
-                                    Color.Transparent
+                                when {
+                                    evalRec?.classification == ChessXMoveClass.BRILLIANT -> Color(0xFF22D3EE).copy(alpha = 0.2f)
+                                    evalRec?.classification == ChessXMoveClass.BLUNDER -> Color(0xFFEF4444).copy(alpha = 0.16f)
+                                    isCurrent -> ChessXGold.copy(alpha = 0.16f)
+                                    else -> Color.Transparent
                                 },
                                 RoundedCornerShape(6.dp)
                             )
                             .clickable { onGoToMoveIndex(plyIdx + 1) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "$prefix${executed.san}",
+                            color = if (isCurrent) ChessXGold else ChessXTextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (evalRec?.classification == ChessXMoveClass.BRILLIANT || isCurrent) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            fontSize = 12.sp
+                        )
+                        if (sym.isNotEmpty()) {
+                            Text(
+                                text = sym,
+                                color = chipColor,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Current Move Classification & Verified Brilliant Move Highlight Card
+        // Current Move Classification & Verified Brilliant Move Highlight Card (both YOUR move and OPPONENT's move)
         if (state.activeMoveHistory.isNotEmpty()) {
             val moveEval = state.currentMoveEvaluation
-            val lastSan = state.activeMoveHistory.lastOrNull()?.san ?: ""
+            val lastExec = state.activeMoveHistory.lastOrNull()
+            val lastSan = lastExec?.san ?: ""
+            val whoPlayed = if (lastExec?.piece?.color == state.playerColor) "نقلتك" else "نقلة الخصم"
             if (moveEval != null && moveEval.classification == ChessXMoveClass.BRILLIANT) {
                 BrilliantMoveCard(
                     record = moveEval,
@@ -394,9 +473,12 @@ fun BoardScreen(
                     }
                 )
             } else {
+                val badgeColor = moveEval?.let {
+                    Color(android.graphics.Color.parseColor(it.classification.badgeHex))
+                } ?: ChessXBorder
                 Card(
                     colors = CardDefaults.cardColors(containerColor = ChessXSurface),
-                    border = BorderStroke(1.dp, ChessXBorder),
+                    border = BorderStroke(1.dp, if (moveEval != null) badgeColor.copy(alpha = 0.65f) else ChessXBorder),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(
@@ -411,16 +493,21 @@ fun BoardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (moveEval != null) {
-                                val badgeColor = Color(android.graphics.Color.parseColor(moveEval.classification.badgeHex))
                                 Text(
-                                    text = "تصنيف ChessX للنقلة ${moveEval.moveSan}: ${moveEval.classification.symbol} ${moveEval.classification.arabicLabel}",
+                                    text = "$whoPlayed (${moveEval.moveSan}): ${moveEval.classification.symbol} ${moveEval.classification.arabicLabel}",
                                     color = badgeColor,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    text = "${moveEval.evalBeforeLabel} ← ${moveEval.evalAfterLabel}",
+                                    color = ChessXTextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp
                                 )
                             } else {
                                 Text(
-                                    text = "آخر نقلة: $lastSan — بانتظار التحقق عبر Stockfish",
+                                    text = "$whoPlayed الأخيرة: $lastSan — جاري التقييم عبر Stockfish...",
                                     color = ChessXTextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -430,36 +517,51 @@ fun BoardScreen(
                         if (moveEval != null) {
                             Text(
                                 text = moveEval.whyExceptionalArabic,
-                                color = ChessXTextSecondary,
+                                color = ChessXTextPrimary,
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp
                             )
+                            if (moveEval.tacticalContinuationSan.isNotBlank()) {
+                                Text(
+                                    text = "التفريعة: ${moveEval.tacticalContinuationSan}",
+                                    color = ChessXTextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OutlinedButton(
                                 onClick = onVerifyLastMove,
                                 border = BorderStroke(1.dp, Color(0xFF22D3EE).copy(alpha = 0.6f)),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("فحص النقلة الأخيرة (Stockfish)", color = Color(0xFF22D3EE), fontSize = 11.5.sp)
+                                Text("فحص عميق للنقلة", color = Color(0xFF22D3EE), fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onJumpToWorstBlunder,
+                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("رجوع لأكبر خطأ", color = Color(0xFFFCA5A5), fontSize = 11.sp)
                             }
                             if (state.isReplayingCombination) {
                                 OutlinedButton(
                                     onClick = onStopReplay,
                                     border = BorderStroke(1.dp, ChessXCrimson)
                                 ) {
-                                    Text("إيقاف العرض", color = ChessXCrimson, fontSize = 11.5.sp)
+                                    Text("إيقاف", color = ChessXCrimson, fontSize = 11.sp)
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = onOpenBrilliantMoves,
                                     border = BorderStroke(1.dp, ChessXGold.copy(alpha = 0.5f))
                                 ) {
-                                    Text("النقلات العبقرية", color = ChessXGold, fontSize = 11.5.sp)
+                                    Text("العبقرية", color = ChessXGold, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -478,10 +580,10 @@ fun BoardScreen(
                     Text(state.gameResult.arabicDescription, color = ChessXTextPrimary, fontSize = 14.sp)
                 }
             }
-            state.analysisMode != AnalysisMode.REVIEW && state.board.sideToMove != state.playerColor -> {
-                AnalysisCard(title = "في انتظار نقلة الخصم") {
+            state.analysisMode != AnalysisMode.REVIEW && !state.settings.analyzeOpponentMoves && state.board.sideToMove != state.playerColor -> {
+                AnalysisCard(title = "تحليل دور الخصم متوقف") {
                     Text(
-                        text = "أنت في وضع التدريب للون ${state.playerColor.arabicName}. حرّك نقلة الخصم على الرقعة، أو بدّل إلى وضع \"مراجعة الوضعية\" بالأعلى لتحليل نقلة الخصم أيضاً.",
+                        text = "فعّل خيار \"تحليل دور الخصم تلقائياً\" من الإعدادات أو اختر وضع \"مراجعة الوضعية\" لمشاهدة شرح نقلات الخصم وعلاماتها.",
                         color = ChessXTextSecondary,
                         fontSize = 13.sp,
                         lineHeight = 20.sp
@@ -499,20 +601,81 @@ fun BoardScreen(
                 }
             }
             advice != null && analysis != null -> {
-                // A. Recommended Move
-                AnalysisCard(title = "أ. النقلة الموصى بها", accent = ChessXGold) {
+                val turnHeader = if (advice.isOpponentTurn) {
+                    "دور الخصم الآن (${advice.sideToMove.arabicName}) — تحليل خطته ونقلاته"
+                } else {
+                    "أ. النقلة الموصى بها لدورك (${advice.sideToMove.arabicName})"
+                }
+                val recBadgeColor = Color(android.graphics.Color.parseColor(advice.recommendedClassification.badgeHex))
+
+                // Play Style Recommendation & Comeback Plan Banner
+                if (advice.styleAdviceText.isNotBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ChessXSurfaceElevated),
+                        border = BorderStroke(1.dp, ChessXGold.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "أسلوب التدريب: ${advice.playStyle.arabicTitle}",
+                                color = ChessXGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = advice.styleAdviceText,
+                                color = ChessXTextPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
+                            if (!advice.comebackPlanText.isNullOrBlank()) {
+                                Text(
+                                    text = advice.comebackPlanText,
+                                    color = Color(0xFF86EFAC),
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // A. Recommended Move (with its ChessX classification badge)
+                AnalysisCard(title = turnHeader, accent = if (advice.isOpponentTurn) Color(0xFF93C5FD) else ChessXGold) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = advice.bestMoveSan,
-                            color = ChessXGold,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = advice.bestMoveSan,
+                                color = if (advice.isOpponentTurn) Color(0xFF93C5FD) else ChessXGold,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .background(recBadgeColor.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "${advice.recommendedClassification.symbol} ${advice.recommendedClassification.arabicLabel}",
+                                    color = recBadgeColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         Text(
                             text = advice.status.arabicLabel,
                             color = when (advice.status) {
@@ -520,7 +683,7 @@ fun BoardScreen(
                                 RecommendationStatus.UPDATED -> ChessXGold
                                 else -> ChessXTextSecondary
                             },
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -576,8 +739,11 @@ fun BoardScreen(
                     }
                 }
 
-                // B. Opponent's Best Response & C. My Next Move
-                AnalysisCard(title = "ب. أقوى رد متوقع من الخصم", accent = Color(0xFF93C5FD)) {
+                // B. Opponent's Best Response & C. Next Move
+                AnalysisCard(
+                    title = if (advice.isOpponentTurn) "ب. أفضل رد متوقع لك بعد نقلة الخصم" else "ب. أقوى رد متوقع من الخصم",
+                    accent = Color(0xFF93C5FD)
+                ) {
                     Text(
                         text = advice.opponentReplySan ?: "—",
                         color = Color(0xFF93C5FD),
@@ -592,7 +758,7 @@ fun BoardScreen(
                     HorizontalDivider(color = ChessXBorder, modifier = Modifier.padding(vertical = 4.dp))
 
                     Text(
-                        text = "ج. نقلتي التالية بعد رد الخصم",
+                        text = if (advice.isOpponentTurn) "ج. متابعة الخصم المتوقعة بعد ردك" else "ج. نقلتي التالية بعد رد الخصم",
                         color = Color(0xFF86EFAC),
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
@@ -609,46 +775,87 @@ fun BoardScreen(
                     Text(advice.followUpPlanText, color = ChessXTextPrimary, fontSize = 12.5.sp, lineHeight = 19.sp)
                 }
 
-                // D. Top 3 MultiPV Candidate Moves
+                // D. Top MultiPV (up to 5) Candidate Moves — each marked and explained underneath (tap to highlight arrow on board)
                 if (advice.candidateMoves.isNotEmpty()) {
-                    AnalysisCard(title = "د. أفضل 3 نقلات مرشحة (MultiPV)") {
-                        advice.candidateMoves.forEachIndexed { index, cand ->
-                            if (index > 0) {
-                                HorizontalDivider(color = ChessXBorder, modifier = Modifier.padding(vertical = 4.dp))
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    AnalysisCard(
+                        title = "د. أفضل ${advice.candidateMoves.size} نقلات مرشحة مع علامة وشرح لكل نقلة (اضغط لعرض السهم)"
+                    ) {
+                        advice.candidateMoves.forEach { cand ->
+                            val badgeColor = Color(android.graphics.Color.parseColor(cand.classification.badgeHex))
+                            val isSelected = state.selectedCandidateUci == cand.uci ||
+                                (state.selectedCandidateUci == null && cand.isStylePick)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isSelected) badgeColor.copy(alpha = 0.14f) else ChessXSurfaceElevated,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectCandidatePreview(cand.uci) }
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${cand.rank}. ${cand.san}",
+                                            color = if (cand.rank == 1) ChessXGold else ChessXTextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 15.sp
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .background(badgeColor.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "${cand.classification.symbol} ${cand.classification.arabicLabel}",
+                                                color = badgeColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "${cand.evaluationLabel} · د${cand.depth}",
+                                        color = ChessXEmerald,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+
+                                if (!cand.styleBadgeArabic.isNullOrBlank()) {
+                                    Text(
+                                        text = "★ ${cand.styleBadgeArabic}",
+                                        color = ChessXGold,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+
+                                if (cand.continuationSan.isNotBlank()) {
+                                    Text(
+                                        text = "التفريعة: ${cand.continuationSan}",
+                                        color = ChessXTextSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp
+                                    )
+                                }
                                 Text(
-                                    text = "${cand.rank}. ${cand.san}",
-                                    color = if (cand.rank == 1) ChessXGold else ChessXTextPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = "${cand.evaluationLabel} · عمق ${cand.depth}",
-                                    color = ChessXEmerald,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp
+                                    text = cand.explanation,
+                                    color = ChessXTextPrimary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
                                 )
                             }
-                            if (cand.continuationSan.isNotBlank()) {
-                                Text(
-                                    text = cand.continuationSan,
-                                    color = ChessXTextSecondary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            Text(
-                                text = cand.explanation,
-                                color = ChessXTextPrimary,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp
-                            )
                         }
                     }
                 }

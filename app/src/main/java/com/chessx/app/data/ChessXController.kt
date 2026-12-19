@@ -12,6 +12,7 @@ import com.chessx.app.chess.Square
 import com.chessx.app.coach.ArabicChessCoach
 import com.chessx.app.coach.BrilliantMoveDetector
 import com.chessx.app.coach.ChessXMoveClass
+import com.chessx.app.coach.CoachPlayStyle
 import com.chessx.app.coach.CoachingAdvice
 import com.chessx.app.coach.MoveEvaluationRecord
 import com.chessx.app.coach.PgnBrilliantReviewEngine
@@ -64,6 +65,7 @@ data class ChessUiState(
     val pgnReviewProgress: PgnReviewProgress?,
     val pgnReviewReport: PgnReviewReport?,
     val isReplayingCombination: Boolean,
+    val selectedCandidateUci: String?,
     val feedbackMessage: String?
 )
 
@@ -99,6 +101,7 @@ class ChessXController(context: Context) {
     private var verifyMoveJob: Job? = null
     private var replayJob: Job? = null
     private var isReplayingCombination = false
+    private var selectedCandidateUci: String? = null
 
     private val _uiState = MutableStateFlow(buildUiState(feedback = null))
     val uiState: StateFlow<ChessUiState> = _uiState.asStateFlow()
@@ -106,7 +109,8 @@ class ChessXController(context: Context) {
     init {
         engine.initialize(
             threads = currentSettings.stockfishThreads,
-            hashMb = currentSettings.stockfishHashMb
+            hashMb = currentSettings.stockfishHashMb,
+            multiPv = currentSettings.multiPvCount
         )
 
         scope.launch {
@@ -117,23 +121,29 @@ class ChessXController(context: Context) {
 
         scope.launch {
             engine.analysis.collect { analysis ->
-                if (analysis != null && analysis.isFinal) {
+                if (analysis != null && analysis.depth >= 6) {
                     val existing = analysisCache[analysis.positionId]
-                    if (existing == null || analysis.depth >= existing.depth) {
+                    val shouldReplace = existing == null ||
+                        analysis.depth > existing.depth ||
+                        (analysis.depth == existing.depth && analysis.isFinal && !existing.isFinal) ||
+                        (analysis.depth == existing.depth && analysis.candidates.size > existing.candidates.size)
+                    if (shouldReplace) {
                         analysisCache[analysis.positionId] = analysis
                     }
                     tryClassifyLastMoveIfReady(analysis)
                 }
 
                 val exactFen = game.exportFen()
-                val allowAnySide = currentMode == AnalysisMode.REVIEW
+                val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
                 val validAnalysis = analysis?.takeIf { it.positionId == exactFen }
                 val advice = if (validAnalysis != null) {
                     ArabicChessCoach.buildAdvice(
                         board = game.currentState,
                         userColor = game.playerColor,
                         analysis = validAnalysis,
-                        allowAnySideForReview = allowAnySide
+                        allowAnySideForReview = allowAnySide,
+                        playStyle = currentSettings.playStyle,
+                        thresholds = currentSettings.thresholds
                     )
                 } else {
                     null
@@ -173,11 +183,17 @@ class ChessXController(context: Context) {
             preAnalysis = preAnalysis,
             postAnalysis = postAnalysis,
             thresholds = currentSettings.thresholds,
-            plyIndex = plyIdx
+            plyIndex = plyIdx,
+            allowPreliminaryForNonBrilliant = true
         )
+        if (record.classification == ChessXMoveClass.NEEDS_DEEPER) return
         val key = moveKey(fenBefore, lastMove.move.toUci())
         val prev = moveEvaluationsByKey[key]
-        if (prev == null || record.depthVerified >= prev.depthVerified) {
+        val shouldUpdate = prev == null ||
+            prev.needsDeeperAnalysis ||
+            record.depthVerified > prev.depthVerified ||
+            (record.depthVerified == prev.depthVerified && record.classification == ChessXMoveClass.BRILLIANT)
+        if (shouldUpdate) {
             moveEvaluationsByKey[key] = record
             if (record.classification == ChessXMoveClass.BRILLIANT && !record.needsDeeperAnalysis) {
                 brilliantRepo.saveBrilliantMove(record)
@@ -235,9 +251,10 @@ class ChessXController(context: Context) {
         selectedSquare = null
         legalDestinations = emptyList()
         pendingPromotion = null
+        selectedCandidateUci = null
         if (result.isSuccess) {
             val exec = result.getOrThrow()
-            // Immediate check if terminal checkmate occurred right away
+            // Immediate classification if fenBefore was cached (especially checkmate or cached evals)
             if (exec.isCheckmate && analysisCache[fenBefore] != null) {
                 val pre = analysisCache[fenBefore]
                 val rec = BrilliantMoveDetector.evaluateMove(
@@ -643,14 +660,66 @@ class ChessXController(context: Context) {
 
     fun exportCurrentPgn(): String = game.exportPgn()
 
+    fun setPlayStyle(style: CoachPlayStyle) {
+        if (currentSettings.playStyle == style) return
+        currentSettings = currentSettings.copy(playStyle = style)
+        settingsRepo.save(currentSettings)
+        selectedCandidateUci = null
+        refreshState(feedback = "أسلوب التدريب الآن: ${style.arabicTitle}")
+    }
+
+    fun selectCandidatePreview(uci: String?) {
+        selectedCandidateUci = if (selectedCandidateUci == uci) null else uci
+        refreshState()
+    }
+
+    fun jumpToWorstBlunderForComeback() {
+        stopCombinationReplayInternal()
+        val activeMoves = game.moveHistory
+        if (activeMoves.isEmpty()) {
+            setFeedback("العب أو استورد دوراً أولاً للرجوع إلى نقطة خطأ للتعلم.")
+            return
+        }
+        var bestTargetPly: Int? = null
+        var worstLoss = -1
+        for (ply in activeMoves.indices) {
+            val bBefore = game.boardAtIndex(ply) ?: continue
+            val rec = moveEvaluationsByKey[moveKey(bBefore.toFen(), activeMoves[ply].move.toUci())] ?: continue
+            if (rec.moverColor == game.playerColor && rec.cpLoss > worstLoss &&
+                (rec.classification == ChessXMoveClass.BLUNDER ||
+                    rec.classification == ChessXMoveClass.MISTAKE ||
+                    rec.classification == ChessXMoveClass.INACCURACY)
+            ) {
+                worstLoss = rec.cpLoss
+                bestTargetPly = ply
+            }
+        }
+        val targetPly = bestTargetPly ?: (game.totalMovesCount - 2).coerceAtLeast(0)
+        game.goToMoveIndex(targetPly)
+        currentMode = AnalysisMode.DEEP
+        selectedSquare = null
+        legalDestinations = emptyList()
+        pendingPromotion = null
+        selectedCandidateUci = null
+        engine.stopAnalysis()
+        engine.clearAnalysis()
+        val msg = if (bestTargetPly != null) {
+            "عدتَ إلى ما قبل أكبر خطأ في الدور (فقدان ${String.format(java.util.Locale.US, "%.2f", worstLoss / 100.0)} بيدق) — جرّب الآن الفوز بخطة العودة!"
+        } else {
+            "عدتَ إلى لحظة حاسمة في نهاية الدور لتجربة خطة العودة والفوز."
+        }
+        refreshState(feedback = msg)
+        triggerAnalysisForCurrentState()
+    }
+
     fun requestDeeperAnalysis() {
         stopCombinationReplayInternal()
         if (game.gameResult().isTerminal) {
             setFeedback("المباراة انتهت بالفعل")
             return
         }
-        if (currentMode != AnalysisMode.REVIEW && game.currentState.sideToMove != game.playerColor) {
-            setFeedback("التحليل في وضع التدريب متاح عند دورك (${game.playerColor.arabicName}) — أو اختر وضع مراجعة الوضعية")
+        if (currentMode != AnalysisMode.REVIEW && !currentSettings.analyzeOpponentMoves && game.currentState.sideToMove != game.playerColor) {
+            setFeedback("التحليل متاح عند دورك (${game.playerColor.arabicName}) — أو فعّل تحليل دور الخصم من الإعدادات")
             return
         }
         currentMode = AnalysisMode.DEEP
@@ -672,7 +741,7 @@ class ChessXController(context: Context) {
             return
         }
 
-        val allowAnySide = currentMode == AnalysisMode.REVIEW
+        val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
         if (!allowAnySide && game.currentState.sideToMove != game.playerColor) {
             engine.stopAnalysis()
             engine.clearAnalysis()
@@ -698,8 +767,12 @@ class ChessXController(context: Context) {
         currentSettings = newSettings
         settingsRepo.save(newSettings)
         game.setPlayerColor(newSettings.playerColor)
-        engine.updateOptions(newSettings.stockfishThreads, newSettings.stockfishHashMb)
-        refreshState(feedback = "تم حفظ الإعدادات")
+        engine.updateOptions(
+            threads = newSettings.stockfishThreads,
+            hashMb = newSettings.stockfishHashMb,
+            multiPv = newSettings.multiPvCount
+        )
+        refreshState(feedback = "تم حفظ الإعدادات وتحديث قوة Stockfish")
     }
 
     fun retryEngineInit() {
@@ -747,13 +820,15 @@ class ChessXController(context: Context) {
     ): ChessUiState {
         val exactFen = game.exportFen()
         val currentAnalysis = engine.analysis.value?.takeIf { it.positionId == exactFen }
-        val allowAnySide = currentMode == AnalysisMode.REVIEW
+        val allowAnySide = currentMode == AnalysisMode.REVIEW || currentSettings.analyzeOpponentMoves
         val resolvedAdvice = adviceOverride ?: currentAnalysis?.let {
             ArabicChessCoach.buildAdvice(
                 board = game.currentState,
                 userColor = game.playerColor,
                 analysis = it,
-                allowAnySideForReview = allowAnySide
+                allowAnySideForReview = allowAnySide,
+                playStyle = currentSettings.playStyle,
+                thresholds = currentSettings.thresholds
             )
         }
 
@@ -799,6 +874,7 @@ class ChessXController(context: Context) {
             pgnReviewProgress = pgnReviewProgress,
             pgnReviewReport = pgnReviewReport,
             isReplayingCombination = isReplayingCombination,
+            selectedCandidateUci = selectedCandidateUci,
             feedbackMessage = feedback
         )
     }

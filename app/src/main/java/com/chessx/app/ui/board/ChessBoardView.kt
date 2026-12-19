@@ -27,6 +27,12 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+data class CandidateBoardArrow(
+    val move: Move,
+    val moveClass: ChessXMoveClass,
+    val isPrimary: Boolean
+)
+
 class ChessBoardView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -41,9 +47,11 @@ class ChessBoardView @JvmOverloads constructor(
     private var legalTargets: Set<Square> = emptySet()
     private var lastMove: Move? = null
     private var bestMoveArrow: Move? = null
+    private var candidateArrows: List<CandidateBoardArrow> = emptyList()
     private var showCoordinates: Boolean = true
     private var isInCheck: Boolean = false
     private var highlightedClass: ChessXMoveClass? = null
+    private var showAllMoveMarks: Boolean = true
 
     private val lightSquarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E6DFCF")
@@ -121,7 +129,9 @@ class ChessBoardView @JvmOverloads constructor(
         bestMoveArrow: Move?,
         showCoordinates: Boolean,
         isInCheck: Boolean,
-        highlightedClass: ChessXMoveClass? = null
+        highlightedClass: ChessXMoveClass? = null,
+        candidateArrows: List<CandidateBoardArrow> = emptyList(),
+        showAllMoveMarks: Boolean = true
     ) {
         this.boardState = board
         this.orientationColor = playerColor
@@ -129,9 +139,11 @@ class ChessBoardView @JvmOverloads constructor(
         this.legalTargets = legalMoves.toSet()
         this.lastMove = lastMove
         this.bestMoveArrow = bestMoveArrow
+        this.candidateArrows = candidateArrows
         this.showCoordinates = showCoordinates
         this.isInCheck = isInCheck
         this.highlightedClass = highlightedClass
+        this.showAllMoveMarks = showAllMoveMarks
         invalidate()
     }
 
@@ -269,17 +281,51 @@ class ChessBoardView @JvmOverloads constructor(
                     }
                 }
 
-                // Classification corner badge on destination square of lastMove
+                // Classification corner badge on destination square of lastMove (shows ALL marks including GOOD)
                 val cls = highlightedClass
-                if (cls != null && lastMove?.to == square && cls != ChessXMoveClass.GOOD && cls != ChessXMoveClass.NEEDS_DEEPER) {
-                    drawClassificationBadge(canvas, cls, right, top, sqSize)
+                val shouldDrawCls = cls != null &&
+                    lastMove?.to == square &&
+                    cls != ChessXMoveClass.NEEDS_DEEPER &&
+                    (showAllMoveMarks || cls != ChessXMoveClass.GOOD)
+                if (shouldDrawCls) {
+                    drawClassificationBadge(canvas, cls!!, right, top, sqSize)
                 }
             }
         }
 
-        // Draw Stockfish recommended move arrow on top
-        bestMoveArrow?.let { move ->
-            drawBestMoveArrow(canvas, move, sqSize)
+        // Draw candidate arrows (secondary first, primary on top) with their ChessX mark colors
+        if (candidateArrows.isNotEmpty()) {
+            candidateArrows.filter { !it.isPrimary }.forEach { arrow ->
+                drawColoredArrow(
+                    canvas = canvas,
+                    move = arrow.move,
+                    sqSize = sqSize,
+                    hexColor = arrow.moveClass.badgeHex,
+                    alpha = 125,
+                    widthFactor = 0.085f
+                )
+            }
+            candidateArrows.filter { it.isPrimary }.forEach { arrow ->
+                drawColoredArrow(
+                    canvas = canvas,
+                    move = arrow.move,
+                    sqSize = sqSize,
+                    hexColor = arrow.moveClass.badgeHex,
+                    alpha = 230,
+                    widthFactor = 0.135f
+                )
+                if (arrow.moveClass != ChessXMoveClass.NEEDS_DEEPER) {
+                    val (toCol, toRow) = squareToVisual(arrow.move.to)
+                    val destRight = (toCol + 1) * sqSize
+                    val destTop = toRow * sqSize
+                    drawClassificationBadge(canvas, arrow.moveClass, destRight, destTop, sqSize)
+                }
+            }
+        } else {
+            // Fallback single Stockfish recommended move arrow
+            bestMoveArrow?.let { move ->
+                drawBestMoveArrow(canvas, move, sqSize)
+            }
         }
     }
 
@@ -319,6 +365,24 @@ class ChessBoardView @JvmOverloads constructor(
     }
 
     private fun drawBestMoveArrow(canvas: Canvas, move: Move, sqSize: Float) {
+        drawColoredArrow(
+            canvas = canvas,
+            move = move,
+            sqSize = sqSize,
+            hexColor = "#E2B94B",
+            alpha = 225,
+            widthFactor = 0.13f
+        )
+    }
+
+    private fun drawColoredArrow(
+        canvas: Canvas,
+        move: Move,
+        sqSize: Float,
+        hexColor: String,
+        alpha: Int,
+        widthFactor: Float
+    ) {
         val (fromCol, fromRow) = squareToVisual(move.from)
         val (toCol, toRow) = squareToVisual(move.to)
 
@@ -328,13 +392,22 @@ class ChessBoardView @JvmOverloads constructor(
         val endY = (toRow + 0.5f) * sqSize
 
         val angle = atan2((endY - startY).toDouble(), (endX - startX).toDouble())
-        val headLength = sqSize * 0.34f
+        val headLength = sqSize * (if (widthFactor > 0.1f) 0.34f else 0.27f)
         val headAngle = Math.toRadians(28.0)
 
         val lineEndX = endX - (headLength * 0.72f * cos(angle)).toFloat()
         val lineEndY = endY - (headLength * 0.72f * sin(angle)).toFloat()
 
-        arrowLinePaint.strokeWidth = sqSize * 0.13f
+        val baseColor = Color.parseColor(hexColor)
+        val translucentColor = Color.argb(
+            alpha,
+            Color.red(baseColor),
+            Color.green(baseColor),
+            Color.blue(baseColor)
+        )
+        arrowLinePaint.color = translucentColor
+        arrowHeadPaint.color = translucentColor
+        arrowLinePaint.strokeWidth = sqSize * widthFactor
         canvas.drawLine(startX, startY, lineEndX, lineEndY, arrowLinePaint)
 
         val x1 = endX - (headLength * cos(angle - headAngle)).toFloat()

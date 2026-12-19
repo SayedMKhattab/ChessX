@@ -456,4 +456,69 @@ class BrilliantMoveDetectorTest {
         assertEquals(1, report.blackSummary[ChessXMoveClass.BRILLIANT])
         assertFalse(report.hasInsufficientAnalysis)
     }
+
+    @Test
+    fun allowPreliminaryForNonBrilliantNeverAwardsBrilliantPrematurely() {
+        val fenBefore = "r1bq1rk1/ppp2ppp/2n1pn2/3p4/3P4/2NBPN2/PPP2PPP/R1BQK2R w KQ - 0 8"
+        val boardBefore = FenParser.parse(fenBefore).getOrThrow()
+        val sacMove = Move.fromUci("d3h7")!!
+        val boardAfter = MoveGenerator.applyMove(boardBefore, sacMove)
+
+        val prelimPre = makeAnalysis(
+            fen = fenBefore,
+            sideToMove = PieceColor.WHITE,
+            depth = 7,
+            isFinal = false,
+            candidates = listOf(
+                CandidateMoveAnalysis(1, "d3h7", 360, null, 7, 25_000L, listOf("d3h7", "g8h7", "f3g5")),
+                CandidateMoveAnalysis(2, "e1g1", 40, null, 7, 22_000L, listOf("e1g1", "c6b4"))
+            )
+        )
+        val prelimPost = makeAnalysis(
+            fen = boardAfter.toFen(),
+            sideToMove = PieceColor.BLACK,
+            depth = 7,
+            isFinal = false,
+            candidates = listOf(
+                CandidateMoveAnalysis(1, "g8h7", 365, null, 7, 25_000L, listOf("g8h7", "f3g5"))
+            )
+        )
+
+        val sacRecord = BrilliantMoveDetector.evaluateMove(
+            boardBefore = boardBefore,
+            playedMove = sacMove,
+            preAnalysis = prelimPre,
+            postAnalysis = prelimPost,
+            thresholds = MoveClassificationThresholds(minVerificationDepth = 10),
+            allowPreliminaryForNonBrilliant = true
+        )
+        assertNotEquals(ChessXMoveClass.BRILLIANT, sacRecord.classification)
+        assertTrue(sacRecord.classification == ChessXMoveClass.BEST || sacRecord.classification == ChessXMoveClass.GREAT)
+
+        // Blunder should still be marked immediately even during live preliminary search
+        val blunderMove = Move.fromUci("d3f5")!!
+        val blunderAfter = MoveGenerator.applyMove(boardBefore, blunderMove)
+        val blunderPost = makeAnalysis(
+            fen = blunderAfter.toFen(),
+            sideToMove = PieceColor.BLACK,
+            depth = 7,
+            isFinal = false,
+            candidates = listOf(
+                CandidateMoveAnalysis(1, "e6f5", -290, null, 7, 20_000L, listOf("e6f5", "e1g1"))
+            )
+        )
+        val blunderRecord = BrilliantMoveDetector.evaluateMove(
+            boardBefore = boardBefore,
+            playedMove = blunderMove,
+            preAnalysis = prelimPre.copy(
+                candidates = listOf(
+                    CandidateMoveAnalysis(1, "e1g1", 40, null, 7, 22_000L, listOf("e1g1", "f8e8"))
+                )
+            ),
+            postAnalysis = blunderPost,
+            thresholds = MoveClassificationThresholds(minVerificationDepth = 10),
+            allowPreliminaryForNonBrilliant = true
+        )
+        assertEquals(ChessXMoveClass.BLUNDER, blunderRecord.classification)
+    }
 }

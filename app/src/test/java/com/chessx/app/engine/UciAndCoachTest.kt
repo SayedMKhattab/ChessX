@@ -6,6 +6,8 @@ import com.chessx.app.chess.Move
 import com.chessx.app.chess.MoveGenerator
 import com.chessx.app.chess.PieceColor
 import com.chessx.app.coach.ArabicChessCoach
+import com.chessx.app.coach.ChessXMoveClass
+import com.chessx.app.coach.CoachPlayStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -58,7 +60,7 @@ class UciAndCoachTest {
     }
 
     @Test
-    fun coordinatorPerformsStrictUciHandshakeAndSetsMultiPv3() {
+    fun coordinatorPerformsStrictUciHandshakeWithMaxStrengthAndMultiPv5() {
         val transport = FakeTransport()
         var latestStatus: EngineStatus = EngineStatus.Idle
         val coordinator = UciSessionCoordinator(
@@ -67,12 +69,17 @@ class UciAndCoachTest {
             onAnalysisChanged = {}
         )
 
-        coordinator.startHandshake(threads = 2, hashMb = 16)
+        coordinator.startHandshake(threads = 4, hashMb = 64)
         assertEquals(listOf("uci"), transport.sentCommands)
 
         coordinator.handleLine("id name Stockfish 16")
         coordinator.handleLine("uciok")
-        assertTrue(transport.sentCommands.contains("setoption name MultiPV value 3"))
+        assertTrue(transport.sentCommands.contains("setoption name MultiPV value 5"))
+        assertTrue(transport.sentCommands.contains("setoption name Threads value 4"))
+        assertTrue(transport.sentCommands.contains("setoption name Hash value 64"))
+        assertTrue(transport.sentCommands.contains("setoption name UCI_LimitStrength value false"))
+        assertTrue(transport.sentCommands.contains("setoption name Skill Level value 20"))
+        assertTrue(transport.sentCommands.contains("setoption name Move Overhead value 10"))
         assertTrue(transport.sentCommands.contains("isready"))
 
         coordinator.handleLine("readyok")
@@ -244,5 +251,72 @@ class UciAndCoachTest {
         assertNotNull(hazardAdvice)
         assertTrue(hazardAdvice!!.tacticalWarnings.isNotEmpty())
         assertTrue(hazardAdvice.hasCriticalSafetyWarning)
+    }
+
+    @Test
+    fun coachMarksAllFiveCandidatesAppliesPlayStylesAndExplainsOpponentTurn() {
+        val board = BoardState.standard()
+        val analysis = EngineAnalysis(
+            positionId = FenParser.STANDARD_FEN,
+            searchId = 3L,
+            sideToMove = PieceColor.WHITE,
+            mode = AnalysisMode.QUICK,
+            recommendationStatus = RecommendationStatus.FINAL,
+            depth = 16,
+            nodes = 250000L,
+            nps = 320000L,
+            elapsedMs = 800L,
+            isFinal = true,
+            candidates = listOf(
+                CandidateMoveAnalysis(1, "e2e4", 40, null, 16, 250000L, listOf("e2e4", "e7e5", "g1f3")),
+                CandidateMoveAnalysis(2, "d2d4", 20, null, 16, 240000L, listOf("d2d4", "d7d5")),
+                CandidateMoveAnalysis(3, "g1f3", 5, null, 16, 230000L, listOf("g1f3", "d7d5")),
+                CandidateMoveAnalysis(4, "c2c4", -45, null, 16, 220000L, listOf("c2c4", "e7e5")),
+                CandidateMoveAnalysis(5, "f2f3", -260, null, 16, 210000L, listOf("f2f3", "e7e5"))
+            )
+        )
+
+        // Opponent turn analysis allowed when allowAnySideForReview = true
+        val opponentAdvice = ArabicChessCoach.buildAdvice(
+            board = board,
+            userColor = PieceColor.BLACK,
+            analysis = analysis,
+            allowAnySideForReview = true,
+            playStyle = CoachPlayStyle.BALANCED
+        )
+        assertNotNull(opponentAdvice)
+        assertTrue(opponentAdvice!!.isOpponentTurn)
+        assertEquals(PieceColor.WHITE, opponentAdvice.sideToMove)
+        assertEquals(5, opponentAdvice.candidateMoves.size)
+        assertEquals(ChessXMoveClass.BEST, opponentAdvice.candidateMoves[0].classification)
+        assertEquals(ChessXMoveClass.EXCELLENT, opponentAdvice.candidateMoves[1].classification)
+        assertEquals(ChessXMoveClass.GOOD, opponentAdvice.candidateMoves[2].classification)
+        assertEquals(ChessXMoveClass.INACCURACY, opponentAdvice.candidateMoves[3].classification)
+        assertEquals(ChessXMoveClass.BLUNDER, opponentAdvice.candidateMoves[4].classification)
+        assertTrue(opponentAdvice.candidateMoves.all { it.explanation.contains(it.classification.symbol) })
+
+        // BLUNDER_TRAINING highlights the blunder candidate and produces a comeback plan
+        val blunderTraining = ArabicChessCoach.buildAdvice(
+            board = board,
+            userColor = PieceColor.WHITE,
+            analysis = analysis,
+            allowAnySideForReview = true,
+            playStyle = CoachPlayStyle.BLUNDER_TRAINING
+        )
+        assertNotNull(blunderTraining)
+        assertNotNull(blunderTraining!!.comebackPlanText)
+        assertEquals("f2f3", blunderTraining.stylePickUci)
+        assertTrue(blunderTraining.candidateMoves.last().styleBadgeArabic!!.contains("بلندر"))
+
+        // QUIET_SOLID, FAST_WIN, and BRILLIANT_HUNT all return valid advice with real #1 best move intact
+        val quietAdvice = ArabicChessCoach.buildAdvice(board, PieceColor.WHITE, analysis, true, CoachPlayStyle.QUIET_SOLID)
+        val fastAdvice = ArabicChessCoach.buildAdvice(board, PieceColor.WHITE, analysis, true, CoachPlayStyle.FAST_WIN)
+        val brilliantHuntAdvice = ArabicChessCoach.buildAdvice(board, PieceColor.WHITE, analysis, true, CoachPlayStyle.BRILLIANT_HUNT)
+        assertEquals("e4", quietAdvice!!.bestMoveSan)
+        assertEquals("e4", fastAdvice!!.bestMoveSan)
+        assertEquals("e4", brilliantHuntAdvice!!.bestMoveSan)
+        assertTrue(quietAdvice.styleAdviceText.isNotBlank())
+        assertTrue(fastAdvice.styleAdviceText.isNotBlank())
+        assertTrue(brilliantHuntAdvice.styleAdviceText.isNotBlank())
     }
 }
